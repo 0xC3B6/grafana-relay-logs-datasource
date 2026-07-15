@@ -46,9 +46,73 @@ class PersistentSession {
 
   execute(script, options = {}) {
     return new Promise((resolve, reject) => {
-      this.queue.push({ script, timeoutMs: options.timeoutMs || 30_000, resolve, reject, timer: null, parser: null });
+      const item = {
+        script,
+        timeoutMs: options.timeoutMs || 30_000,
+        resolve,
+        reject,
+        timer: null,
+        parser: null,
+        signal: options.signal,
+        abortListener: null,
+        settled: false,
+      };
+      if (item.signal?.aborted) {
+        this.rejectItem(item, new RelayLogsError('cancelled', 'Relay log query was cancelled', 499));
+        return;
+      }
+      if (item.signal) {
+        item.abortListener = () => this.cancel(item);
+        item.signal.addEventListener('abort', item.abortListener, { once: true });
+      }
+      this.queue.push(item);
       this.pump();
     });
+  }
+
+  cancel(item) {
+    if (item.settled) {
+      return;
+    }
+    const error = new RelayLogsError('cancelled', 'Relay log query was cancelled', 499);
+    if (item === this.current) {
+      // The framed response still has to be consumed to keep the shared shell in sync.
+      // Reject the caller now, then let onStdout discard the completed result.
+      this.rejectItem(item, error, false);
+      return;
+    }
+    const index = this.queue.indexOf(item);
+    if (index >= 0) {
+      this.queue.splice(index, 1);
+      this.rejectItem(item, error);
+    }
+  }
+
+  cleanupItem(item) {
+    if (item?.signal && item.abortListener) {
+      item.signal.removeEventListener('abort', item.abortListener);
+      item.abortListener = null;
+    }
+  }
+
+  rejectItem(item, error, cleanup = true) {
+    if (item.settled) {
+      return;
+    }
+    item.settled = true;
+    if (cleanup) {
+      this.cleanupItem(item);
+    }
+    item.reject(error);
+  }
+
+  resolveItem(item, value) {
+    if (item.settled) {
+      return;
+    }
+    item.settled = true;
+    this.cleanupItem(item);
+    item.resolve(value);
   }
 
   pump() {
@@ -59,11 +123,12 @@ class PersistentSession {
     if (!this.current) {
       return;
     }
-    this.current.timer = setTimeout(() => {
-      this.current?.reject(new RelayLogsError('timeout', 'Relay log query timed out', 504));
+    const item = this.current;
+    item.timer = setTimeout(() => {
+      this.rejectItem(item, new RelayLogsError('timeout', 'Relay log query timed out', 504));
       this.destroy('timeout');
-    }, this.current.timeoutMs);
-    this.current.timer.unref?.();
+    }, item.timeoutMs);
+    item.timer.unref?.();
     if (!this.child) {
       this.start();
     }
@@ -126,11 +191,12 @@ class PersistentSession {
     const item = this.current;
     this.current = null;
     clearTimeout(item.timer);
+    this.cleanupItem(item);
     this.lastUsedAt = Date.now();
     if (result.category === 'OK') {
-      item.resolve(result.stdout);
+      this.resolveItem(item, result.stdout);
     } else {
-      item.reject(new RelayLogsError('remote_error', 'Remote log query failed', 502));
+      this.rejectItem(item, new RelayLogsError('remote_error', 'Remote log query failed', 502));
     }
     this.pump();
   }
@@ -154,7 +220,8 @@ class PersistentSession {
     this.queue = [];
     for (const item of items) {
       clearTimeout(item.timer);
-      item.reject(new RelayLogsError(category, 'Persistent Relay session ended', 502));
+      this.cleanupItem(item);
+      this.rejectItem(item, new RelayLogsError(category, 'Persistent Relay session ended', 502));
     }
     terminate(this.child);
     this.onDead(this);

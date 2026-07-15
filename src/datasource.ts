@@ -1,4 +1,4 @@
-import { getBackendSrv, isFetchError } from '@grafana/runtime';
+import { getBackendSrv } from '@grafana/runtime';
 import {
   CoreApp,
   DataFrameType,
@@ -19,6 +19,7 @@ import {
   RelayQueryResponse,
 } from './types';
 import { lastValueFrom } from 'rxjs';
+import { relayErrorMessage } from './errors';
 
 export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSourceOptions> {
   baseUrl: string;
@@ -45,24 +46,29 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
       options.targets
         .filter((target) => this.filterQuery(target))
         .map(async (target) => {
+          let response;
           const aggregate = this.isAggregateQuery(target);
-          const response = await this.request<RelayQueryResponse>(aggregate ? '/aggregate' : '/query', {
-            method: 'POST',
-            data: {
-              profile: target.profile,
-              project: target.project,
-              service: target.service,
-              environment: target.environment,
-              runtime: target.runtime,
-              source: target.source,
-              instance: target.instance,
-              search: target.search?.trim() || '',
-              requestId: target.requestId?.trim() || '',
-              limit: target.limit || DEFAULT_QUERY.limit,
-              from: options.range!.from.valueOf(),
-              to: options.range!.to.valueOf(),
-            },
-          });
+          try {
+            response = await this.request<RelayQueryResponse>(aggregate ? '/aggregate' : '/query', {
+              method: 'POST',
+              data: {
+                profile: target.profile,
+                project: target.project,
+                service: target.service,
+                environment: target.environment,
+                runtime: target.runtime,
+                source: target.source,
+                instance: target.instance,
+                search: target.search?.trim() || '',
+                requestId: target.requestId?.trim() || '',
+                limit: target.limit || DEFAULT_QUERY.limit,
+                from: options.range!.from.valueOf(),
+                to: options.range!.to.valueOf(),
+              },
+            });
+          } catch (error) {
+            throw new Error(relayErrorMessage(error));
+          }
           const logs = response.data.logs;
           const searchWords = [target.search, target.requestId].filter(Boolean);
           return createDataFrame({
@@ -101,9 +107,9 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
   isAggregateQuery(target: RelayLogQuery): boolean {
     return Boolean(
       !target.profile ||
-        target.source === '*' ||
-        target.instance === '*' ||
-        [target.service, target.environment, target.runtime].includes('*')
+      target.source === '*' ||
+      target.instance === '*' ||
+      [target.service, target.environment, target.runtime].includes('*')
     );
   }
 
@@ -146,18 +152,9 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
         };
       }
     } catch (err) {
-      let message = '';
-      if (typeof err === 'string') {
-        message = err;
-      } else if (isFetchError(err)) {
-        message = 'Fetch error: ' + (err.statusText ? err.statusText : defaultErrorMessage);
-        if (err.data && err.data.error && err.data.error.code) {
-          message += ': ' + err.data.error.code + '. ' + err.data.error.message;
-        }
-      }
       return {
         status: 'error',
-        message,
+        message: relayErrorMessage(err, defaultErrorMessage),
       };
     }
   }

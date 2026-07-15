@@ -11,6 +11,12 @@ const MAX_AGGREGATE_LIMIT = 1000;
 const AGGREGATE_CONCURRENCY = 4;
 const SCOPE_VALUE = /^[a-z][a-z0-9_-]{0,63}$/;
 
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw new RelayLogsError('cancelled', 'Relay log query was cancelled', 499);
+  }
+}
+
 function optionalScopeValue(value, label) {
   if (value == null || value === '' || value === ALL) {
     return '';
@@ -68,7 +74,7 @@ function pushTarget(targets, target) {
   }
 }
 
-async function buildTargets(profiles, body, instanceDiscovery) {
+async function buildTargets(profiles, body, instanceDiscovery, signal) {
   const sourceId = body.source == null || body.source === '' ? ALL : String(body.source);
   if (sourceId !== ALL && !SCOPE_VALUE.test(sourceId)) {
     throw new RelayLogsError('query_invalid', 'source is invalid', 400);
@@ -77,6 +83,7 @@ async function buildTargets(profiles, body, instanceDiscovery) {
   const targets = [];
   const failures = [];
   for (const profile of profiles) {
+    throwIfAborted(signal);
     const sources = selectedSources(profile, sourceId);
     if (!sources.length) {
       continue;
@@ -94,7 +101,11 @@ async function buildTargets(profiles, body, instanceDiscovery) {
     let instances;
     try {
       instances = await instanceDiscovery.list(profile);
+      throwIfAborted(signal);
     } catch (error) {
+      if (error instanceof RelayLogsError && error.category === 'cancelled') {
+        throw error;
+      }
       failures.push({
         profile: profile.id,
         source: sourceId,
@@ -118,11 +129,14 @@ async function buildTargets(profiles, body, instanceDiscovery) {
   return { targets, failures };
 }
 
-async function settleWithConcurrency(items, concurrency, worker) {
+async function settleWithConcurrency(items, concurrency, worker, signal) {
   const results = new Array(items.length);
   let nextIndex = 0;
   async function run() {
     while (nextIndex < items.length) {
+      if (signal?.aborted) {
+        return;
+      }
       const index = nextIndex++;
       try {
         results[index] = { status: 'fulfilled', value: await worker(items[index]) };
@@ -143,7 +157,10 @@ async function executeTarget(target, body, options) {
     executionProfile = cnapControlProfile(target.profile);
     script = buildCnapExecScript(target.profile.discovery, target.instance.id, script);
   }
-  const output = await options.sessionPool.execute(executionProfile, script, { timeoutMs: options.queryTimeoutMs });
+  const output = await options.sessionPool.execute(executionProfile, script, {
+    timeoutMs: options.queryTimeoutMs,
+    signal: options.signal,
+  });
   return parseLogOutput(output, {
     profileId: target.profile.id,
     sourceId: target.source.id,
@@ -172,10 +189,14 @@ async function aggregateQuery(body, options) {
   if (normalized.limit > MAX_AGGREGATE_LIMIT) {
     throw new RelayLogsError('query_invalid', `aggregate limit must not exceed ${MAX_AGGREGATE_LIMIT}`, 400);
   }
-  const { targets, failures } = await buildTargets(profiles, body, options.instanceDiscovery);
-  const settled = await settleWithConcurrency(targets, AGGREGATE_CONCURRENCY, (target) =>
-    executeTarget(target, body, options)
+  const { targets, failures } = await buildTargets(profiles, body, options.instanceDiscovery, options.signal);
+  const settled = await settleWithConcurrency(
+    targets,
+    AGGREGATE_CONCURRENCY,
+    (target) => executeTarget(target, body, options),
+    options.signal
   );
+  throwIfAborted(options.signal);
   const logs = [];
   let succeeded = 0;
   settled.forEach((result, index) => {
@@ -190,7 +211,9 @@ async function aggregateQuery(body, options) {
     throw new RelayLogsError('aggregate_failed', 'All targets in the aggregate query failed', 502);
   }
   const unique = new Map(logs.map((log) => [log.id, log]));
-  const merged = [...unique.values()].sort((left, right) => left.timestamp - right.timestamp || left.id.localeCompare(right.id));
+  const merged = [...unique.values()].sort(
+    (left, right) => left.timestamp - right.timestamp || left.id.localeCompare(right.id)
+  );
   const limited = merged.slice(Math.max(0, merged.length - normalized.limit));
   return {
     logs: limited,

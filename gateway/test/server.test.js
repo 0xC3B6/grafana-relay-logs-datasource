@@ -97,6 +97,48 @@ test('gateway rejects unknown targets before opening a Relay session', async () 
   });
 });
 
+test('gateway aborts Relay work when the HTTP client disconnects', async () => {
+  let started;
+  const executionStarted = new Promise((resolve) => {
+    started = resolve;
+  });
+  let relaySignal;
+  const sessionPool = {
+    sessions: new Map(),
+    execute(_profile, _script, options) {
+      relaySignal = options.signal;
+      started();
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('client disconnected')), { once: true });
+      });
+    },
+  };
+  await withServer(
+    async (baseUrl) => {
+      const request = require('node:http').request(`${baseUrl}/query`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      });
+      request.on('error', () => {});
+      request.end(
+        JSON.stringify({
+          profile: 'adas-sandbox',
+          source: 'meta',
+          from: Date.UTC(2026, 6, 14, 12),
+          to: Date.UTC(2026, 6, 14, 13),
+        })
+      );
+      await executionStarted;
+      request.destroy();
+      if (!relaySignal.aborted) {
+        await new Promise((resolve) => relaySignal.addEventListener('abort', resolve, { once: true }));
+      }
+      assert.equal(relaySignal.aborted, true);
+    },
+    { sessionPool }
+  );
+});
+
 test('gateway exposes project-scoped aggregate queries', async () => {
   await withServer(async (baseUrl) => {
     const response = await fetch(`${baseUrl}/aggregate`, {

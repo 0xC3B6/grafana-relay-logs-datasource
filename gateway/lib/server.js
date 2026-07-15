@@ -12,8 +12,30 @@ const { buildRemoteScript, normalizeQuery } = require('./query');
 const MAX_BODY_BYTES = 64 * 1024;
 
 function json(response, statusCode, body) {
+  if (response.destroyed || response.writableEnded) {
+    return;
+  }
   response.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   response.end(JSON.stringify(body));
+}
+
+function requestCancellation(request, response) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const abortOnEarlyClose = () => {
+    if (!response.writableEnded) {
+      abort();
+    }
+  };
+  request.once('aborted', abort);
+  response.once('close', abortOnEarlyClose);
+  return {
+    signal: controller.signal,
+    cleanup() {
+      request.removeListener('aborted', abort);
+      response.removeListener('close', abortOnEarlyClose);
+    },
+  };
 }
 
 function secureEqual(left, right) {
@@ -66,8 +88,16 @@ function readJson(request) {
   });
 }
 
-function createHandler({ catalog, sessionPool, instanceDiscovery, token = '', logger = console, queryTimeoutMs = 120_000 }) {
+function createHandler({
+  catalog,
+  sessionPool,
+  instanceDiscovery,
+  token = '',
+  logger = console,
+  queryTimeoutMs = 120_000,
+}) {
   return async function handler(request, response) {
+    const cancellation = requestCancellation(request, response);
     try {
       if (!authorized(request, token)) {
         json(response, 401, { error: { code: 'unauthorized', message: 'Authentication required' } });
@@ -110,6 +140,7 @@ function createHandler({ catalog, sessionPool, instanceDiscovery, token = '', lo
         }
         const output = await sessionPool.execute(executionProfile, buildRemoteScript(query, source), {
           timeoutMs: queryTimeoutMs,
+          signal: cancellation.signal,
         });
         const logs = parseLogOutput(output, {
           profileId: profile.id,
@@ -138,12 +169,21 @@ function createHandler({ catalog, sessionPool, instanceDiscovery, token = '', lo
         json(
           response,
           200,
-          await aggregateQuery(body, { catalog, sessionPool, instanceDiscovery, queryTimeoutMs })
+          await aggregateQuery(body, {
+            catalog,
+            sessionPool,
+            instanceDiscovery,
+            queryTimeoutMs,
+            signal: cancellation.signal,
+          })
         );
         return;
       }
       json(response, 404, { error: { code: 'not_found', message: 'Endpoint not found' } });
     } catch (error) {
+      if (cancellation.signal.aborted || response.destroyed) {
+        return;
+      }
       const known = error instanceof RelayLogsError;
       logger.error?.(`[relay-logs] ${known ? error.category : 'internal_error'}`);
       json(response, known ? error.statusCode : 500, {
@@ -152,6 +192,8 @@ function createHandler({ catalog, sessionPool, instanceDiscovery, token = '', lo
           message: known ? error.message : 'Relay Logs gateway failed',
         },
       });
+    } finally {
+      cancellation.cleanup();
     }
   };
 }
@@ -160,4 +202,12 @@ function createServer(options) {
   return http.createServer(createHandler(options));
 }
 
-module.exports = { MAX_BODY_BYTES, authorized, createHandler, createServer, readJson, secureEqual };
+module.exports = {
+  MAX_BODY_BYTES,
+  authorized,
+  createHandler,
+  createServer,
+  readJson,
+  requestCancellation,
+  secureEqual,
+};
