@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "datasource",
+  "name": "Relay Logs",
+  "id": "c3b6-relaylogs-datasource",
+  "metrics": false,
+  "logs": true,
+  "info": {
+    "description": "Search remote service logs through a persistent Relay and SSH session",
+    "author": {
+      "name": "C3b6"
+    },
+    "keywords": ["datasource", "logs", "relay", "ssh"],
+    "logos": {
+      "small": "img/logo.svg",
+      "large": "img/logo.svg"
+    },
+    "links": [],
+    "screenshots": [],
+    "version": "%VERSION%",
+    "updated": "%TODAY%"
+  },
+  "dependencies": {
+    "grafanaDependency": ">=12.3.0",
+    "plugins": []
+  }
+}

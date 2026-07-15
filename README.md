@@ -1,0 +1,153 @@
+# Relay Logs for Grafana
+
+[简体中文](README.zh-CN.md)
+
+Relay Logs is a local Grafana data source for searching service logs that are only reachable through an interactive Relay shell and SSH. It keeps one Relay/SSH session per configured profile, reuses it for queries, and retires idle sessions after one hour.
+
+The MVP is intentionally an on-demand viewer. It does not ingest, index, or persist remote log contents.
+
+## Features
+
+- Grafana Explore time range, log levels, details, highlighting, and table view.
+- Environment/service/log selectors backed by a local catalog.
+- Plain-text and request-ID filters.
+- Persistent Relay/SSH sessions with a one-hour idle timeout.
+- Missing files are skipped, which supports optional or rotated log files.
+- Query limits, timeouts, response-size limits, and local input validation.
+- No arbitrary shell commands from the browser. Remote commands are generated from catalog paths and validated query fields.
+
+## Architecture
+
+```text
+Grafana Explore
+  -> Grafana data proxy
+  -> local Relay Logs gateway
+  -> persistent interactive Relay session
+  -> SSH target
+  -> read-only awk scan of configured log files
+```
+
+## Local quick start
+
+Requirements: Node.js 22 or newer, Docker Desktop, `expect`, the company Relay client, and valid Relay/SSH access.
+
+1. Install dependencies:
+
+   ```bash
+   npm ci
+   ```
+
+2. Create a private local catalog. Never commit the populated file:
+
+   ```bash
+   mkdir -p .local
+   cp config/catalog.example.json .local/catalog.json
+   chmod 600 .local/catalog.json
+   ```
+
+3. Edit `.local/catalog.json`. Store only environment-variable names in `relayPasswordEnv` and `sshPasswordEnv`; export the actual passwords in the shell if password authentication is required.
+
+   Local runtime files and their committed examples are:
+
+   | Local runtime file | Committed example | Usage |
+   | --- | --- | --- |
+   | `.local/catalog.json` | `config/catalog.example.json` | Default catalog used by `npm run local` and `npm run local:lite`. |
+   | `.local/api-token` | `config/api-token.example` | Generated automatically by the launcher. The example documents the one-line format only; do not copy its value. |
+   | `.env` | `.env.example` | Optional credentials. Copy it, replace placeholders, then run `set -a; source .env; set +a` before starting. |
+   | `config/catalog.json` | `config/catalog.example.json` | Optional alternate catalog; use it only when explicitly setting `RELAY_LOGS_CATALOG`. |
+
+   All four runtime files are ignored by Git. Never put real credentials into an example file.
+
+4. For daily use, start the gateway and Grafana in lightweight mode:
+
+   ```bash
+   npm run local:lite
+   ```
+
+   This performs one production build and then runs only the gateway and Grafana. It disables the Webpack watcher, verbose Grafana logging, alerting, usage analytics, and update/news checks. Explore, the Relay Logs data source, and query history remain available. When developing the plugin, use the hot-reload mode instead:
+
+   ```bash
+   npm run local
+   ```
+
+   Both modes create a private local API token, provision the Grafana data source, and open the gateway to Docker with token authentication. The token and populated catalog remain under ignored `.local/` files.
+
+5. Open <http://127.0.0.1:3000/explore>, select **Relay Logs**, choose a configured target and log source, then run the query. The first query may request Relay authentication; later queries reuse the same session.
+
+## Catalog
+
+Each profile describes one Relay/SSH target and one or more named log sources. A log source contains exact absolute paths; unreadable or missing paths are ignored.
+
+```json
+{
+  "version": 1,
+  "profiles": {
+    "service-sandbox": {
+      "label": "Service sandbox",
+      "environment": "sandbox",
+      "service": "service-name",
+      "relayCommand": "/path/to/relay-cli",
+      "relayArgs": ["login", "-u", "your-user"],
+      "relayPrompt": "RELAY> \\$",
+      "relayPasswordEnv": "RELAY_LOGS_RELAY_PASSWORD",
+      "sshTarget": "reader@sandbox.example.invalid",
+      "sshPrompt": "[$#] $",
+      "sshPasswordEnv": "RELAY_LOGS_SSH_PASSWORD",
+      "entryCommand": "",
+      "entryPrompt": "",
+      "timezone": "Asia/Shanghai",
+      "utcOffsetMinutes": 480,
+      "sources": [
+        {
+          "id": "application",
+          "label": "Application logs",
+          "scanLines": 200000,
+          "includeRotated": true,
+          "paths": ["/srv/example/log/application.log"]
+        }
+      ]
+    }
+  }
+}
+```
+
+## Gateway-only development
+
+The gateway defaults to loopback and does not require a token there:
+
+```bash
+RELAY_LOGS_CATALOG="$PWD/.local/catalog.json" npm run gateway
+curl http://127.0.0.1:4319/health
+```
+
+Binding outside loopback requires `RELAY_LOGS_API_TOKEN`. This is used by the Docker development launcher because Grafana reaches the macOS host through `host.docker.internal`.
+
+`entryCommand` and `entryPrompt` are optional. Use them when the SSH host is only an intermediate machine and the
+query shell lives one level deeper, for example inside a CNAP container. The command runs once when the persistent
+session starts; queries then reuse the resulting shell.
+
+## Verification
+
+```bash
+npm run typecheck
+npm run lint
+npm run build
+npm run test:ci
+```
+
+## Rotated logs
+
+Set `includeRotated` to `true` when a configured base file is rotated with a timestamp suffix such as
+`application.log.2026-07-15_12:00:01`. The gateway selects only the rotated files that can cover the Grafana time range,
+plus the current file when applicable. Keyword and request-ID searches use fixed-string `grep` before parsing historical
+files, so the gateway does not run the slower parser over every line.
+
+At most 64 files can be selected by one query. Use a narrower Grafana time range if that guard is reached.
+
+## MVP limitations
+
+- Timestamp-suffixed rotation is supported; host/pod discovery and other rotation naming schemes are not included yet.
+- Pipe-delimited ADAS/PHP log parsing is implemented. Other formats need dedicated parsers.
+- Current files and unfiltered historical queries are bounded by `scanLines` (200,000 by default). Keyword/request-ID
+  searches scan the selected historical files with fixed-string `grep` first.
+- No live tailing, log context, cross-profile fan-out, or local log persistence.

@@ -1,0 +1,13 @@
+services:
+  grafana:
+    environment:
+      NODE_ENV: production
+      GF_LOG_FILTERS: ''
+      GF_LOG_LEVEL: info
+      GF_DATAPROXY_LOGGING: '0'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_ANALYTICS_ENABLED: 'false'
+      GF_UNIFIED_ALERTING_ENABLED: 'false'
+      GF_NEWS_NEWS_FEED_ENABLED: 'false'

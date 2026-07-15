@@ -1,0 +1,127 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const http = require('node:http');
+const { findTarget, publicCatalog } = require('./catalog');
+const { RelayLogsError } = require('./errors');
+const { parseLogOutput } = require('./log-parser');
+const { buildRemoteScript, normalizeQuery } = require('./query');
+
+const MAX_BODY_BYTES = 64 * 1024;
+
+function json(response, statusCode, body) {
+  response.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  response.end(JSON.stringify(body));
+}
+
+function secureEqual(left, right) {
+  const a = Buffer.from(String(left));
+  const b = Buffer.from(String(right));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function authorized(request, token) {
+  if (!token) {
+    return true;
+  }
+  const header = String(request.headers.authorization || '');
+  if (header.startsWith('Bearer ')) {
+    return secureEqual(header.slice(7), token);
+  }
+  if (header.startsWith('Basic ')) {
+    let decoded = '';
+    try {
+      decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+    } catch (_error) {
+      return false;
+    }
+    return secureEqual(decoded.slice(decoded.indexOf(':') + 1), token);
+  }
+  return false;
+}
+
+function readJson(request) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    request.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > MAX_BODY_BYTES) {
+        reject(new RelayLogsError('body_too_large', 'Request body is too large', 413));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch (_error) {
+        reject(new RelayLogsError('query_invalid', 'Request body is invalid', 400));
+      }
+    });
+    request.on('error', () => reject(new RelayLogsError('request_failed', 'Request could not be read', 400)));
+  });
+}
+
+function createHandler({ catalog, sessionPool, token = '', logger = console, queryTimeoutMs = 120_000 }) {
+  return async function handler(request, response) {
+    try {
+      if (!authorized(request, token)) {
+        json(response, 401, { error: { code: 'unauthorized', message: 'Authentication required' } });
+        return;
+      }
+      const url = new URL(request.url, 'http://relay-logs.local');
+      if (request.method === 'GET' && url.pathname === '/health') {
+        json(response, 200, { status: 'ok', profiles: catalog.profiles.length, sessions: sessionPool.sessions.size });
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/catalog') {
+        json(response, 200, publicCatalog(catalog));
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/query') {
+        const started = Date.now();
+        const body = await readJson(request);
+        const { profile, source } = findTarget(catalog, body.profile, body.source);
+        const query = normalizeQuery(body, profile);
+        const output = await sessionPool.execute(profile, buildRemoteScript(query, source), {
+          timeoutMs: queryTimeoutMs,
+        });
+        const logs = parseLogOutput(output, {
+          profileId: profile.id,
+          sourceId: source.id,
+          environment: profile.environment,
+          service: profile.service,
+          utcOffsetMinutes: profile.utcOffsetMinutes,
+        });
+        json(response, 200, {
+          logs,
+          stats: {
+            returned: logs.length,
+            limit: query.limit,
+            truncated: logs.length >= query.limit,
+            durationMs: Date.now() - started,
+          },
+        });
+        return;
+      }
+      json(response, 404, { error: { code: 'not_found', message: 'Endpoint not found' } });
+    } catch (error) {
+      const known = error instanceof RelayLogsError;
+      logger.error?.(`[relay-logs] ${known ? error.category : 'internal_error'}`);
+      json(response, known ? error.statusCode : 500, {
+        error: {
+          code: known ? error.category : 'internal_error',
+          message: known ? error.message : 'Relay Logs gateway failed',
+        },
+      });
+    }
+  };
+}
+
+function createServer(options) {
+  return http.createServer(createHandler(options));
+}
+
+module.exports = { MAX_BODY_BYTES, authorized, createHandler, createServer, readJson, secureEqual };
