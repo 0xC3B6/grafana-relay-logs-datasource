@@ -1,4 +1,5 @@
 import { test, expect } from '@grafana/plugin-e2e';
+import { Locator, Page } from '@playwright/test';
 
 const catalog = {
   profiles: [
@@ -18,6 +19,14 @@ const catalog = {
   ],
 };
 
+async function selectComboboxOption(page: Page, combobox: Locator, search: string, optionLabel: string) {
+  await combobox.fill(search);
+  const option = page.getByRole('option', { name: optionLabel, exact: true });
+  await expect(option).toBeVisible();
+  await option.click();
+  await expect(combobox).toHaveValue(optionLabel);
+}
+
 test('smoke: should render query editor', async ({ panelEditPage, readProvisionedDataSource, page }) => {
   await page.route('**/api/datasources/proxy/**/catalog', async (route) =>
     route.fulfill({ status: 200, json: catalog })
@@ -36,16 +45,19 @@ test('smoke: should render query editor', async ({ panelEditPage, readProvisione
   await expect(row.getByRole('textbox', { name: 'Request ID' })).toBeVisible();
 });
 
-test('data query should return a log frame', async ({ panelEditPage, readProvisionedDataSource, page }) => {
+test('scope selection should issue one final aggregate request', async ({
+  panelEditPage,
+  readProvisionedDataSource,
+  page,
+}) => {
   await page.route('**/api/datasources/proxy/**/catalog', async (route) =>
     route.fulfill({ status: 200, json: catalog })
   );
-  await page.route('**/api/datasources/proxy/**/instances*', async (route) =>
-    route.fulfill({ status: 200, json: { instances: [{ id: 'php-meta-a', label: 'php-meta-a', status: 'Running' }] } })
-  );
   let queryRequests = 0;
-  await page.route('**/api/datasources/proxy/**/query', async (route) => {
+  let queryBody: Record<string, unknown> | undefined;
+  await page.route('**/api/datasources/proxy/**/aggregate', async (route) => {
     queryRequests += 1;
+    queryBody = route.request().postDataJSON();
     await route.fulfill({
       status: 200,
       json: {
@@ -75,38 +87,19 @@ test('data query should return a log frame', async ({ panelEditPage, readProvisi
   const row = panelEditPage.getQueryEditorRow('A');
   const project = row.getByRole('combobox', { name: 'Project' });
   await expect(project).toBeEnabled();
-  await project.fill('ADAS');
-  await project.press('ArrowDown');
-  await project.press('Enter');
-  const service = row.getByRole('combobox', { name: 'Service' });
-  await expect(service).toHaveValue('All services');
-  await service.fill('php-meta');
-  await service.press('ArrowDown');
-  await service.press('Enter');
-  const environment = row.getByRole('combobox', { name: 'Environment' });
-  await expect(environment).toHaveValue('All environments');
-  await environment.fill('sandbox');
-  await environment.press('ArrowDown');
-  await environment.press('Enter');
-  const runtime = row.getByRole('combobox', { name: 'Runtime' });
-  await expect(runtime).toHaveValue('All runtimes');
-  await runtime.fill('CNAP');
-  await runtime.press('ArrowDown');
-  await runtime.press('Enter');
-  const pod = row.getByRole('combobox', { name: 'CNAP Pod' });
-  await expect(pod).toBeEnabled();
-  await expect(pod).toHaveValue('All Running Pods');
-  await pod.fill('php-meta-a');
-  await pod.press('ArrowDown');
-  await pod.press('Enter');
+  await selectComboboxOption(page, project, 'ADAS', 'ADAS');
   await expect.poll(() => queryRequests).toBe(0);
   const source = row.getByRole('combobox', { name: 'Log' });
-  await source.fill('PHP meta');
-  await source.press('ArrowDown');
-  await source.press('Enter');
+  await selectComboboxOption(page, source, 'PHP meta', 'PHP meta logs');
   await expect.poll(() => queryRequests).toBe(1);
-  await expect(page.getByText(/CALLBACK_OK/).first()).toBeVisible();
-  await expect(page.getByText(/request-example/).first()).toBeVisible();
+  expect(queryBody).toMatchObject({
+    project: 'adas',
+    service: '*',
+    environment: '*',
+    runtime: '*',
+    instance: '*',
+    source: 'php-meta',
+  });
 });
 
 test('structured gateway errors render as text without crashing React', async ({
@@ -129,14 +122,10 @@ test('structured gateway errors render as text without crashing React', async ({
   await panelEditPage.datasource.set(ds.name);
   const row = panelEditPage.getQueryEditorRow('A');
   const project = row.getByRole('combobox', { name: 'Project' });
-  await project.fill('ADAS');
-  await project.press('ArrowDown');
-  await project.press('Enter');
+  await selectComboboxOption(page, project, 'ADAS', 'ADAS');
   await expect.poll(() => aggregateRequests).toBe(0);
   const source = row.getByRole('combobox', { name: 'Log' });
-  await source.fill('PHP meta');
-  await source.press('ArrowDown');
-  await source.press('Enter');
+  await selectComboboxOption(page, source, 'PHP meta', 'PHP meta logs');
   await expect.poll(() => aggregateRequests).toBe(1);
   await expect(page.getByText('An unexpected error happened')).toHaveCount(0);
   await expect(row.getByRole('combobox', { name: 'Project' })).toHaveValue('ADAS');
