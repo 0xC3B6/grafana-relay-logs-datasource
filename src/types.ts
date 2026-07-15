@@ -4,6 +4,7 @@ import { DataQuery } from '@grafana/schema';
 export interface RelayLogQuery extends DataQuery {
   profile?: string;
   source?: string;
+  instance?: string;
   search?: string;
   requestId?: string;
   limit?: number;
@@ -23,7 +24,21 @@ export interface CatalogProfile {
   label: string;
   environment: string;
   service: string;
+  instanceDiscovery?: {
+    type: 'cnap';
+    label: string;
+  };
   sources: CatalogSource[];
+}
+
+export interface CatalogInstance {
+  id: string;
+  label: string;
+  status: 'Running';
+}
+
+export interface InstancesResponse {
+  instances: CatalogInstance[];
 }
 
 export interface CatalogResponse {
@@ -46,6 +61,7 @@ export interface RelayQueryResponse {
     limit: number;
     truncated: boolean;
     durationMs: number;
+    instance?: string;
   };
 }
 

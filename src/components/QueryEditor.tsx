@@ -2,7 +2,7 @@ import React, { ChangeEvent, useEffect, useMemo, useState } from 'react';
 import { Alert, Combobox, InlineField, Input, Spinner, Stack } from '@grafana/ui';
 import { QueryEditorProps } from '@grafana/data';
 import { DataSource } from '../datasource';
-import { CatalogProfile, RelayLogQuery, RelayLogsDataSourceOptions } from '../types';
+import { CatalogInstance, CatalogProfile, RelayLogQuery, RelayLogsDataSourceOptions } from '../types';
 
 type Props = QueryEditorProps<DataSource, RelayLogQuery, RelayLogsDataSourceOptions>;
 
@@ -10,6 +10,11 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
   const [profiles, setProfiles] = useState<CatalogProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [instanceState, setInstanceState] = useState<{
+    profileId?: string;
+    instances: CatalogInstance[];
+    error: string;
+  }>({ instances: [], error: '' });
 
   useEffect(() => {
     let active = true;
@@ -41,6 +46,38 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
     () => profiles.find((profile) => profile.id === query.profile),
     [profiles, query.profile]
   );
+  const discoveryProfileId = selectedProfile?.instanceDiscovery ? selectedProfile.id : undefined;
+
+  useEffect(() => {
+    let active = true;
+    if (!discoveryProfileId) {
+      return () => {
+        active = false;
+      };
+    }
+    datasource
+      .getInstances(discoveryProfileId)
+      .then((response) => {
+        if (active) {
+          setInstanceState({ profileId: discoveryProfileId, instances: response.instances, error: '' });
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setInstanceState({
+            profileId: discoveryProfileId,
+            instances: [],
+            error: 'Could not discover Running CNAP Pods for the selected target.',
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [datasource, discoveryProfileId]);
+  const instances = instanceState.profileId === discoveryProfileId ? instanceState.instances : [];
+  const instancesError = instanceState.profileId === discoveryProfileId ? instanceState.error : '';
+  const instancesLoading = Boolean(discoveryProfileId && instanceState.profileId !== discoveryProfileId);
 
   const profileOptions = profiles.map((profile) => ({
     label: `${profile.environment} / ${profile.service} / ${profile.label}`,
@@ -50,6 +87,10 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
     label: source.label,
     value: source.id,
   }));
+  const instanceOptions = instances.map((instance) => ({ label: instance.label, value: instance.id }));
+  const effectiveInstance = instances.some((instance) => instance.id === query.instance)
+    ? query.instance
+    : instances[0]?.id;
 
   const updateAndRun = (next: RelayLogQuery) => {
     onChange(next);
@@ -73,6 +114,11 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
           {error}
         </Alert>
       )}
+      {instancesError && (
+        <Alert title="CNAP Pod discovery failed" severity="error">
+          {instancesError}
+        </Alert>
+      )}
       <Stack gap={1} wrap="wrap">
         <InlineField label="Environment / service" labelWidth={20} grow>
           <Combobox
@@ -80,9 +126,23 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
             options={profileOptions}
             value={query.profile}
             placeholder="Select a configured target"
-            onChange={(option) => updateAndRun({ ...query, profile: option.value, source: undefined })}
+            onChange={(option) =>
+              updateAndRun({ ...query, profile: option.value, source: undefined, instance: undefined })
+            }
           />
         </InlineField>
+        {selectedProfile?.instanceDiscovery && (
+          <InlineField label={selectedProfile.instanceDiscovery.label} labelWidth={12} grow>
+            <Combobox
+              id="query-editor-instance"
+              options={instanceOptions}
+              value={effectiveInstance}
+              disabled={instancesLoading || instances.length === 0}
+              placeholder={instancesLoading ? 'Discovering Running Pods…' : 'No Running Pods discovered'}
+              onChange={(option) => updateAndRun({ ...query, instance: option.value })}
+            />
+          </InlineField>
+        )}
         <InlineField label="Log" labelWidth={8} grow>
           <Combobox
             id="query-editor-source"

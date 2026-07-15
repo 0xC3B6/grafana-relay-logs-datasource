@@ -81,6 +81,58 @@ test('query validation rejects control characters and oversized limits', () => {
   assert.throws(() => normalizeQuery({ from: 1, to: 2, search: 'a\nb' }, profile), /search is invalid/);
 });
 
+for (const fixture of [
+  { rotationPattern: 'compact-hour', suffix: '2026071510', rejectedSuffix: '2026071509' },
+  { rotationPattern: 'compact-day', suffix: '20260715', rejectedSuffix: '20260714' },
+]) {
+  test(`remote query selects WAF ${fixture.rotationPattern} rotations`, () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-logs-waf-rotation-'));
+    const logPath = path.join(directory, 'service.log');
+    fs.writeFileSync(logPath, 'NOTICE: 2026-07-15 12:00:00.000001 current');
+    fs.writeFileSync(
+      `${logPath}.${fixture.suffix}`,
+      'NOTICE: 2026-07-15 10:37:13.123456 REQ_ID[expected] state=TRIGGERED'
+    );
+    fs.writeFileSync(
+      `${logPath}.${fixture.rejectedSuffix}`,
+      'NOTICE: 2026-07-14 10:37:13.123456 REQ_ID[rejected] state=TRIGGERED'
+    );
+    try {
+      const query = normalizeQuery(
+        {
+          from: Date.UTC(2026, 6, 15, 2, 30),
+          to: Date.UTC(2026, 6, 15, 2, 40),
+          limit: 10,
+          search: 'TRIGGERED',
+        },
+        profile
+      );
+      const nonce = '0123456789abcdef0123456789abcdef';
+      const result = spawnSync(
+        'bash',
+        [
+          '-c',
+          buildRemoteScript(query, {
+            paths: [logPath],
+            scanLines: 1,
+            includeRotated: true,
+            rotationPattern: fixture.rotationPattern,
+          }),
+          'relay-logs',
+          nonce,
+        ],
+        { encoding: 'utf8' }
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /REQ_ID\[expected\]/);
+      assert.doesNotMatch(result.stdout, /REQ_ID\[rejected\]/);
+      assert.match(result.stdout, /_STATUS__OK/);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
+
 test('remote query scans only the configured tail window', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-logs-query-'));
   const logPath = path.join(directory, 'application.log');

@@ -9,7 +9,8 @@ MVP 定位是“按需远程查日志”，不会采集、索引或在本地持�
 ## 已支持
 
 - 使用 Grafana Explore 的时间范围、日志级别、详情、高亮和表格视图。
-- 按环境、服务和日志源选择查询目标。
+- 按环境、服务、当前 Running Pod 和日志源选择查询目标。
+- CNAP Pod 动态发现，Pod 列表使用 15 秒短缓存。
 - 普通文本和 Request ID 筛选。
 - Relay/SSH 持久会话，一小时空闲回收。
 - 自动跳过不存在或不可读的日志文件。
@@ -24,6 +25,7 @@ Grafana Explore
   -> Mac 上的 Relay Logs 网关
   -> 持久 Relay 会话
   -> SSH 目标机
+  -> 可选的 CNAP Pod 动态发现和 cnap exec
   -> 只读 awk 扫描目录中配置的日志文件
 ```
 
@@ -76,13 +78,18 @@ Grafana Explore
 
 ## 配置原则
 
-- 一个 profile 对应一个 Relay/SSH 目标，例如某套环境中的一台物理机。
+- 一个 profile 对应一个 Relay/SSH 入口；CNAP profile 通过 `discovery` 配置账号、环境、集群、应用和容器。
+- 网关在 Relay/SSH 后执行 `cnap get pod -o json`，只向 UI 返回匹配应用且处于 Running 状态的 Pod。
+- 网关为发现操作和当前选择的 Pod 分别维护持久会话；首次进入 Pod 后，连续查询会复用容器 Shell。
+- 重新选择查询目标或重新打开页面时会刷新 Pod 下拉框；Pod 列表只保留 15 秒短缓存。
+- ADAS 高防等固定物理机无需 `discovery`，仍使用静态 profile。
 - 一个 profile 可以配置多个日志源，例如 PHP meta、Go meta 或 engine 日志。
 - 每个日志源只允许配置绝对路径；文件不存在时会跳过，不会把错误文本混进日志结果。
-- 日志按 `文件名.YYYY-MM-DD_HH:MM:SS` 轮转时，可设置 `includeRotated: true`。网关会按 Grafana 时间范围只选择可能命中的轮转文件；关键词和 Request ID 查询会先用远端固定字符串 `grep` 过滤。
+- 查询器支持 ADAS 管道日志、WAF Go 前缀日志，以及 WAF PHP 的“级别 + 时间 + 管道字段”日志。
+- 轮转日志设置 `includeRotated: true`，并按命名方式选择 `rotationPattern`：`timestamp`（默认，对应 `.YYYY-MM-DD_HH:MM:SS`）、`compact-hour`（对应 `.YYYYMMDDHH`）或 `compact-day`（对应 `.YYYYMMDD`）。网关会按 Grafana 时间范围只选择可能命中的轮转文件；关键词和 Request ID 查询会先用远端固定字符串 `grep` 过滤。
 - 当前文件和未填写关键词的历史查询默认只扫描末尾 20 万行，可通过 `scanLines` 调整；单次查询最多选择 64 个文件，跨度过大时应缩短 Grafana 时间范围。
 - `relayPasswordEnv` 和 `sshPasswordEnv` 保存的是环境变量名，不是密码。
-- SSH 机器只是中间入口时，可用 `entryCommand` 和 `entryPrompt` 再进入 CNAP Pod；该命令只在持久会话建立时执行一次，后续查询复用容器 Shell。
+- 固定的非 CNAP 二级 Shell 仍可使用 `entryCommand` 和 `entryPrompt`，但不能和 `discovery` 同时配置。
 - 完整占位示例见 [`config/catalog.example.json`](config/catalog.example.json)。
 
 ## 验证
@@ -96,7 +103,7 @@ npm run test:ci
 
 ## MVP 暂不支持
 
-- 自动发现主机、Pod，以及时间戳后缀以外的轮转格式。
-- 除 ADAS/PHP 管道格式以外的日志解析器。
-- 跨环境同时查询、实时 tail、上下文展开和本地日志持久化。
+- 静态主机自动发现，以及当前三种格式以外的日志轮转命名。
+- 除 ADAS 管道、WAF Go 前缀和 WAF PHP 前缀管道格式以外的日志解析器。
+- 跨环境或跨 Pod 聚合查询、实时 tail、上下文展开和本地日志持久化。
 - 像 Loki 一样的索引检索；时间跨度过大的查询仍需要远端扫描文件。

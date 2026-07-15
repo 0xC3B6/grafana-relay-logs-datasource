@@ -1,10 +1,10 @@
 {
   "version": 1,
   "profiles": {
-    "adas-sandbox": {
-      "label": "ADAS sandbox",
-      "environment": "sandbox",
-      "service": "adas",
+    "service-dev-cnap": {
+      "label": "Service dev CNAP",
+      "environment": "dev",
+      "service": "service-name",
       "relayCommand": "/path/to/relay-cli",
       "relayArgs": ["login", "-u", "your-user"],
       "relayPrompt": "RELAY> \\$",
@@ -14,8 +14,14 @@
       "sshPrompt": "[$#] $",
       "sshPasswordPrompt": "(?i)password:",
       "sshPasswordEnv": "RELAY_LOGS_SSH_PASSWORD",
-      "entryCommand": "",
-      "entryPrompt": "",
+      "discovery": {
+        "type": "cnap",
+        "account": "your-account",
+        "environment": "dev",
+        "cluster": "your-cluster",
+        "application": "service-meta",
+        "container": "service-meta"
+      },
       "timezone": "Asia/Shanghai",
       "utcOffsetMinutes": 480,
       "sources": [
@@ -24,6 +30,7 @@
           "label": "PHP meta logs",
           "scanLines": 200000,
           "includeRotated": true,
+          "rotationPattern": "compact-hour",
           "paths": ["/srv/example/log/meta-console.log", "/srv/example/log/meta-server.log"]
         }
       ]

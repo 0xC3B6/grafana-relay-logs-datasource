@@ -10,8 +10,10 @@ const COMMAND = /^[A-Za-z0-9_./+-]+$/;
 const SSH_TARGET = /^[A-Za-z0-9_.@%:+-]+$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const LOG_PATH = /^\/[A-Za-z0-9_./+-]+$/;
+const CNAP_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const DEFAULT_SCAN_LINES = 200_000;
 const MAX_SCAN_LINES = 2_000_000;
+const ROTATION_PATTERNS = new Set(['timestamp', 'compact-hour', 'compact-day']);
 
 function defaultCatalogPath(env = process.env) {
   return env.RELAY_LOGS_CATALOG || path.join(os.homedir(), '.config', 'relay-logs', 'catalog.json');
@@ -58,12 +60,39 @@ function validateSource(source) {
   if (typeof includeRotated !== 'boolean') {
     throw new RelayLogsError('catalog_invalid', 'source includeRotated is invalid', 500);
   }
+  const rotationPattern = source.rotationPattern ?? 'timestamp';
+  if (typeof rotationPattern !== 'string' || !ROTATION_PATTERNS.has(rotationPattern)) {
+    throw new RelayLogsError('catalog_invalid', 'source rotationPattern is invalid', 500);
+  }
   return Object.freeze({
     id: string(source.id, 'source id', { pattern: ID, max: 64 }),
     label: string(source.label, 'source label', { max: 128 }),
     scanLines,
     includeRotated,
+    rotationPattern,
     paths: Object.freeze(source.paths.map((value) => string(value, 'log path', { pattern: LOG_PATH, max: 1024 }))),
+  });
+}
+
+function validateDiscovery(discovery) {
+  if (discovery == null) {
+    return null;
+  }
+  if (!discovery || typeof discovery !== 'object' || Array.isArray(discovery) || discovery.type !== 'cnap') {
+    throw new RelayLogsError('catalog_invalid', 'profile discovery is invalid', 500);
+  }
+  const application = string(discovery.application, 'CNAP application', { pattern: CNAP_VALUE, max: 128 });
+  return Object.freeze({
+    type: 'cnap',
+    account: string(discovery.account, 'CNAP account', { pattern: CNAP_VALUE, max: 128 }),
+    environment: string(discovery.environment, 'CNAP environment', { pattern: CNAP_VALUE, max: 128 }),
+    cluster: string(discovery.cluster, 'CNAP cluster', { pattern: CNAP_VALUE, max: 128 }),
+    application,
+    container: string(discovery.container, 'CNAP container', { pattern: CNAP_VALUE, max: 128 }),
+    podPrefix: string(discovery.podPrefix || `${application}-`, 'CNAP Pod prefix', {
+      pattern: CNAP_VALUE,
+      max: 128,
+    }),
   });
 }
 
@@ -86,6 +115,10 @@ function validateProfile(id, profile, env) {
     throw new RelayLogsError('catalog_invalid', 'utcOffsetMinutes is invalid', 500);
   }
   const relayArgs = profile.relayArgs.map((arg) => string(arg, 'relay argument', { max: 2048 }));
+  const discovery = validateDiscovery(profile.discovery);
+  if (discovery && profile.entryCommand) {
+    throw new RelayLogsError('catalog_invalid', 'entryCommand and discovery cannot be used together', 500);
+  }
   return Object.freeze({
     id: string(id, 'profile id', { pattern: ID, max: 64 }),
     label: string(profile.label, 'profile label', { max: 128 }),
@@ -102,6 +135,7 @@ function validateProfile(id, profile, env) {
     sshPassword: envValue(profile, 'sshPassword', env, true),
     entryCommand: string(profile.entryCommand, 'entryCommand', { max: 8192, optional: true }),
     entryPrompt: string(profile.entryPrompt, 'entryPrompt', { max: 512, optional: !profile.entryCommand }),
+    discovery,
     timezone: string(profile.timezone || 'Asia/Shanghai', 'timezone', { max: 64 }),
     utcOffsetMinutes,
     sources: Object.freeze(sources),
@@ -142,15 +176,26 @@ function publicCatalog(catalog) {
       label: profile.label,
       environment: profile.environment,
       service: profile.service,
+      ...(profile.discovery
+        ? { instanceDiscovery: { type: profile.discovery.type, label: 'CNAP Pod' } }
+        : {}),
       sources: profile.sources.map(({ id, label }) => ({ id, label })),
     })),
   };
 }
 
-function findTarget(catalog, profileId, sourceId) {
+function findProfile(catalog, profileId) {
   const profile = catalog.profiles.find((item) => item.id === profileId);
+  if (!profile) {
+    throw new RelayLogsError('target_not_found', 'The selected log target does not exist', 400);
+  }
+  return profile;
+}
+
+function findTarget(catalog, profileId, sourceId) {
+  const profile = findProfile(catalog, profileId);
   const source = profile?.sources.find((item) => item.id === sourceId);
-  if (!profile || !source) {
+  if (!source) {
     throw new RelayLogsError('target_not_found', 'The selected log target does not exist', 400);
   }
   return { profile, source };
@@ -160,6 +205,7 @@ module.exports = {
   DEFAULT_SCAN_LINES,
   MAX_SCAN_LINES,
   defaultCatalogPath,
+  findProfile,
   findTarget,
   loadCatalog,
   publicCatalog,

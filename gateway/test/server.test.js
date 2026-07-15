@@ -6,7 +6,7 @@ const { once } = require('node:events');
 const { validateCatalog } = require('../lib/catalog');
 const { createServer } = require('../lib/server');
 
-function createCatalog() {
+function createCatalog(profileOverrides = {}) {
   return validateCatalog(
     {
       version: 1,
@@ -25,6 +25,7 @@ function createCatalog() {
           timezone: 'Asia/Shanghai',
           utcOffsetMinutes: 480,
           sources: [{ id: 'meta', label: 'Meta', paths: ['/srv/log/meta.log'] }],
+          ...profileOverrides,
         },
       },
     },
@@ -32,14 +33,19 @@ function createCatalog() {
   );
 }
 
-async function withServer(callback) {
-  const sessionPool = {
+async function withServer(callback, options = {}) {
+  const sessionPool = options.sessionPool || {
     sessions: new Map(),
     async execute() {
       return Buffer.from('/srv/log/meta.log\tINFO | SERVICE | req-1 | 2026-07-14 20:03:43 | message\n');
     },
   };
-  const server = createServer({ catalog: createCatalog(), sessionPool, logger: { error() {} } });
+  const server = createServer({
+    catalog: options.catalog || createCatalog(),
+    sessionPool,
+    instanceDiscovery: options.instanceDiscovery,
+    logger: { error() {} },
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
@@ -84,4 +90,66 @@ test('gateway rejects unknown targets before opening a Relay session', async () 
     assert.equal(response.status, 400);
     assert.equal((await response.json()).error.code, 'target_not_found');
   });
+});
+
+test('gateway discovers Running Pods and executes a query in the selected Pod', async () => {
+  const catalog = createCatalog({
+    discovery: {
+      type: 'cnap',
+      account: 'example-account',
+      environment: 'dev',
+      cluster: 'example-cluster',
+      application: 'php-meta',
+      container: 'php-meta',
+    },
+  });
+  const instances = [{ id: 'php-meta-a', label: 'php-meta-a', status: 'Running' }];
+  const resolved = [];
+  const instanceDiscovery = {
+    async list() {
+      return instances;
+    },
+    async resolve(_profile, requested) {
+      resolved.push(requested);
+      return instances[0];
+    },
+  };
+  const scripts = [];
+  const executionProfiles = [];
+  const sessionPool = {
+    sessions: new Map(),
+    async execute(profile, script) {
+      executionProfiles.push(profile);
+      scripts.push(script);
+      return Buffer.from('/srv/log/meta.log\tINFO | SERVICE | req-1 | 2026-07-14 20:03:43 | message\n');
+    },
+  };
+  await withServer(
+    async (baseUrl) => {
+      const listResponse = await fetch(`${baseUrl}/instances?profile=adas-sandbox`);
+      assert.equal(listResponse.status, 200);
+      assert.deepEqual((await listResponse.json()).instances, instances);
+
+      const response = await fetch(`${baseUrl}/query`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          profile: 'adas-sandbox',
+          source: 'meta',
+          instance: 'php-meta-a',
+          from: Date.UTC(2026, 6, 14, 12),
+          to: Date.UTC(2026, 6, 14, 13),
+        }),
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(resolved, ['php-meta-a']);
+      assert.equal(scripts.length, 1);
+      assert.equal(executionProfiles[0].id, 'adas-sandbox:cnap:php-meta-a');
+      assert.match(executionProfiles[0].entryCommand, /--no-update exec 'php-meta-a'/);
+      assert.equal(body.logs[0].labels.instance, 'php-meta-a');
+      assert.equal(body.stats.instance, 'php-meta-a');
+    },
+    { catalog, instanceDiscovery, sessionPool }
+  );
 });

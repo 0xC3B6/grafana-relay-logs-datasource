@@ -71,6 +71,11 @@ function buildRemoteScript(query, source) {
   const bases = source.paths.map(shellQuote).join(' ');
   const scanLines = source.scanLines || 200_000;
   const includeRotated = source.includeRotated === true;
+  const rotationPattern = source.rotationPattern || 'timestamp';
+  const compactHourFrom = query.from.replace(/[- :]/g, '').slice(0, 10);
+  const compactHourTo = query.to.replace(/[- :]/g, '').slice(0, 10);
+  const compactDayFrom = compactHourFrom.slice(0, 8);
+  const compactDayTo = compactHourTo.slice(0, 8);
   return `#!/usr/bin/env bash
 set -u
 set -o pipefail
@@ -112,34 +117,86 @@ for base in "\${bases[@]}"; do
   latest_rotation=""
   added_after_to=0
   if [ '${includeRotated ? '1' : '0'}' -eq 1 ]; then
-    for candidate in "$base".????-??-??_??:??:??; do
-      if [ ! -f "$candidate" ] || [ ! -r "$candidate" ]; then
-        continue
-      fi
-      suffix="\${candidate#"$base".}"
-      case "$suffix" in
-        ????-??-??_??:??:??) ;;
-        *) continue ;;
-      esac
-      rotation_time="\${suffix/_/ }"
-      latest_rotation="$rotation_time"
-      if [[ "$rotation_time" < '${query.from}' ]]; then
-        continue
-      fi
-      if [[ "$rotation_time" > '${query.to}' ]]; then
-        if [ "$added_after_to" -eq 0 ]; then
+    case '${rotationPattern}' in
+      timestamp)
+        for candidate in "$base".????-??-??_??:??:??; do
+          if [ ! -f "$candidate" ] || [ ! -r "$candidate" ]; then
+            continue
+          fi
+          suffix="\${candidate#"$base".}"
+          case "$suffix" in
+            ????-??-??_??:??:??) ;;
+            *) continue ;;
+          esac
+          rotation_time="\${suffix/_/ }"
+          latest_rotation="$rotation_time"
+          if [[ "$rotation_time" < '${query.from}' ]]; then
+            continue
+          fi
+          if [[ "$rotation_time" > '${query.to}' ]]; then
+            if [ "$added_after_to" -eq 0 ]; then
+              add_file "$candidate" 1
+              added_after_to=1
+            fi
+            continue
+          fi
           add_file "$candidate" 1
-          added_after_to=1
-        fi
-        continue
-      fi
-      add_file "$candidate" 1
-    done
+        done
+        ;;
+      compact-hour)
+        for candidate in "$base".??????????; do
+          if [ ! -f "$candidate" ] || [ ! -r "$candidate" ]; then
+            continue
+          fi
+          suffix="\${candidate#"$base".}"
+          case "$suffix" in
+            [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+            *) continue ;;
+          esac
+          latest_rotation="$suffix"
+          if [[ "$suffix" < '${compactHourFrom}' ]] || [[ "$suffix" > '${compactHourTo}' ]]; then
+            continue
+          fi
+          add_file "$candidate" 1
+        done
+        ;;
+      compact-day)
+        for candidate in "$base".????????; do
+          if [ ! -f "$candidate" ] || [ ! -r "$candidate" ]; then
+            continue
+          fi
+          suffix="\${candidate#"$base".}"
+          case "$suffix" in
+            [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+            *) continue ;;
+          esac
+          latest_rotation="$suffix"
+          if [[ "$suffix" < '${compactDayFrom}' ]] || [[ "$suffix" > '${compactDayTo}' ]]; then
+            continue
+          fi
+          add_file "$candidate" 1
+        done
+        ;;
+    esac
   fi
   if [ -f "$base" ] && [ -r "$base" ]; then
-    if [ -z "$latest_rotation" ] || [[ '${query.to}' > "$latest_rotation" ]] || [ '${query.to}' = "$latest_rotation" ]; then
-      add_file "$base" 0
-    fi
+    case '${rotationPattern}' in
+      timestamp)
+        if [ -z "$latest_rotation" ] || [[ '${query.to}' > "$latest_rotation" ]] || [ '${query.to}' = "$latest_rotation" ]; then
+          add_file "$base" 0
+        fi
+        ;;
+      compact-hour)
+        if [ -z "$latest_rotation" ] || [[ '${compactHourTo}' > "$latest_rotation" ]] || [ '${compactHourTo}' = "$latest_rotation" ]; then
+          add_file "$base" 0
+        fi
+        ;;
+      compact-day)
+        if [ -z "$latest_rotation" ] || [[ '${compactDayTo}' > "$latest_rotation" ]] || [ '${compactDayTo}' = "$latest_rotation" ]; then
+          add_file "$base" 0
+        fi
+        ;;
+    esac
   fi
 done
 

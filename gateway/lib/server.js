@@ -2,7 +2,8 @@
 
 const crypto = require('node:crypto');
 const http = require('node:http');
-const { findTarget, publicCatalog } = require('./catalog');
+const { findProfile, findTarget, publicCatalog } = require('./catalog');
+const { cnapInstanceProfile } = require('./cnap');
 const { RelayLogsError } = require('./errors');
 const { parseLogOutput } = require('./log-parser');
 const { buildRemoteScript, normalizeQuery } = require('./query');
@@ -64,7 +65,7 @@ function readJson(request) {
   });
 }
 
-function createHandler({ catalog, sessionPool, token = '', logger = console, queryTimeoutMs = 120_000 }) {
+function createHandler({ catalog, sessionPool, instanceDiscovery, token = '', logger = console, queryTimeoutMs = 120_000 }) {
   return async function handler(request, response) {
     try {
       if (!authorized(request, token)) {
@@ -80,12 +81,33 @@ function createHandler({ catalog, sessionPool, token = '', logger = console, que
         json(response, 200, publicCatalog(catalog));
         return;
       }
+      if (request.method === 'GET' && url.pathname === '/instances') {
+        const profile = findProfile(catalog, url.searchParams.get('profile'));
+        if (!profile.discovery) {
+          json(response, 200, { instances: [] });
+          return;
+        }
+        if (!instanceDiscovery) {
+          throw new RelayLogsError('discovery_unavailable', 'CNAP Pod discovery is unavailable', 500);
+        }
+        json(response, 200, { instances: await instanceDiscovery.list(profile) });
+        return;
+      }
       if (request.method === 'POST' && url.pathname === '/query') {
         const started = Date.now();
         const body = await readJson(request);
         const { profile, source } = findTarget(catalog, body.profile, body.source);
         const query = normalizeQuery(body, profile);
-        const output = await sessionPool.execute(profile, buildRemoteScript(query, source), {
+        let instance;
+        let executionProfile = profile;
+        if (profile.discovery) {
+          if (!instanceDiscovery) {
+            throw new RelayLogsError('discovery_unavailable', 'CNAP Pod discovery is unavailable', 500);
+          }
+          instance = await instanceDiscovery.resolve(profile, body.instance);
+          executionProfile = cnapInstanceProfile(profile, instance.id);
+        }
+        const output = await sessionPool.execute(executionProfile, buildRemoteScript(query, source), {
           timeoutMs: queryTimeoutMs,
         });
         const logs = parseLogOutput(output, {
@@ -93,6 +115,7 @@ function createHandler({ catalog, sessionPool, token = '', logger = console, que
           sourceId: source.id,
           environment: profile.environment,
           service: profile.service,
+          instance: instance?.id,
           utcOffsetMinutes: profile.utcOffsetMinutes,
         });
         json(response, 200, {
@@ -102,6 +125,7 @@ function createHandler({ catalog, sessionPool, token = '', logger = console, que
             limit: query.limit,
             truncated: logs.length >= query.limit,
             durationMs: Date.now() - started,
+            ...(instance ? { instance: instance.id } : {}),
           },
         });
         return;

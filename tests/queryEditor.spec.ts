@@ -7,6 +7,7 @@ const catalog = {
       label: 'ADAS sandbox',
       environment: 'sandbox',
       service: 'adas',
+      instanceDiscovery: { type: 'cnap', label: 'CNAP Pod' },
       sources: [{ id: 'php-meta', label: 'PHP meta logs' }],
     },
   ],
@@ -14,6 +15,9 @@ const catalog = {
 
 test('smoke: should render query editor', async ({ panelEditPage, readProvisionedDataSource, page }) => {
   await page.route('**/api/datasources/proxy/**/catalog', async (route) => route.fulfill({ status: 200, json: catalog }));
+  await page.route('**/api/datasources/proxy/**/instances*', async (route) =>
+    route.fulfill({ status: 200, json: { instances: [{ id: 'php-meta-a', label: 'php-meta-a', status: 'Running' }] } })
+  );
   const ds = await readProvisionedDataSource({ fileName: 'datasources.yml' });
   await panelEditPage.datasource.set(ds.name);
   const row = panelEditPage.getQueryEditorRow('A');
@@ -24,6 +28,9 @@ test('smoke: should render query editor', async ({ panelEditPage, readProvisione
 
 test('data query should return a log frame', async ({ panelEditPage, readProvisionedDataSource, page }) => {
   await page.route('**/api/datasources/proxy/**/catalog', async (route) => route.fulfill({ status: 200, json: catalog }));
+  await page.route('**/api/datasources/proxy/**/instances*', async (route) =>
+    route.fulfill({ status: 200, json: { instances: [{ id: 'php-meta-a', label: 'php-meta-a', status: 'Running' }] } })
+  );
   await page.route('**/api/datasources/proxy/**/query', async (route) =>
     route.fulfill({
       status: 200,
@@ -50,6 +57,11 @@ test('data query should return a log frame', async ({ panelEditPage, readProvisi
   await profile.fill('sandbox');
   await profile.press('ArrowDown');
   await profile.press('Enter');
+  const pod = row.getByRole('combobox', { name: 'CNAP Pod' });
+  await expect(pod).toBeEnabled();
+  await pod.fill('php-meta-a');
+  await pod.press('ArrowDown');
+  await pod.press('Enter');
   const source = row.getByRole('combobox', { name: 'Log' });
   await source.fill('PHP meta');
   await source.press('ArrowDown');

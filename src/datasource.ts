@@ -10,7 +10,14 @@ import {
   FieldType,
 } from '@grafana/data';
 
-import { CatalogResponse, DEFAULT_QUERY, RelayLogQuery, RelayLogsDataSourceOptions, RelayQueryResponse } from './types';
+import {
+  CatalogResponse,
+  DEFAULT_QUERY,
+  InstancesResponse,
+  RelayLogQuery,
+  RelayLogsDataSourceOptions,
+  RelayQueryResponse,
+} from './types';
 import { lastValueFrom } from 'rxjs';
 
 export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSourceOptions> {
@@ -43,6 +50,7 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
             data: {
               profile: target.profile,
               source: target.source,
+              instance: target.instance,
               search: target.search?.trim() || '',
               requestId: target.requestId?.trim() || '',
               limit: target.limit || DEFAULT_QUERY.limit,
@@ -88,6 +96,11 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
 
   async getCatalog(): Promise<CatalogResponse> {
     const response = await this.request<CatalogResponse>('/catalog');
+    return response.data;
+  }
+
+  async getInstances(profile: string): Promise<InstancesResponse> {
+    const response = await this.request<InstancesResponse>(`/instances?profile=${encodeURIComponent(profile)}`);
     return response.data;
   }
 

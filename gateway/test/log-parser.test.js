@@ -38,3 +38,35 @@ test('ignores malformed and continuation lines without timestamps', () => {
     []
   );
 });
+
+test('parses WAF Go logs with fractional timestamps and REQ_ID', () => {
+  const output =
+    '/home/work/log/service/service.log\tWARNING: 2026-07-15 17:03:35.171234 HTTP caller[/api] REQ_ID[waf-request] failed\n';
+  const [entry] = parseLogOutput(output, {
+    profileId: 'waf-dev-meta',
+    sourceId: 'service',
+    environment: 'dev',
+    service: 'waf-meta',
+    instance: 'waf-meta-go-online-example',
+    utcOffsetMinutes: 480,
+  });
+  assert.equal(entry.timestamp, Date.UTC(2026, 6, 15, 9, 3, 35));
+  assert.equal(entry.severity, 'warning');
+  assert.equal(entry.requestId, 'waf-request');
+  assert.equal(entry.labels.instance, 'waf-meta-go-online-example');
+});
+
+test('parses WAF PHP pipe logs with prefixed severity', () => {
+  const output =
+    '/home/work/log/bss_service.log\tFATAL: 2026-07-15 17:00:34.944708 | SERVICE | php-request | route failed\n';
+  const [entry] = parseLogOutput(output, {
+    profileId: 'waf-dev-bss',
+    sourceId: 'warning',
+    environment: 'dev',
+    service: 'bss-meta',
+    utcOffsetMinutes: 480,
+  });
+  assert.equal(entry.timestamp, Date.UTC(2026, 6, 15, 9, 0, 34));
+  assert.equal(entry.severity, 'critical');
+  assert.equal(entry.requestId, 'php-request');
+});

@@ -60,6 +60,7 @@ test('catalog bounds the per-file scan window', () => {
   const catalog = validateCatalog(fixture(), { RELAY_PASSWORD: 'secret', SSH_PASSWORD: 'secret' });
   assert.equal(catalog.profiles[0].sources[0].scanLines, 200_000);
   assert.equal(catalog.profiles[0].sources[0].includeRotated, false);
+  assert.equal(catalog.profiles[0].sources[0].rotationPattern, 'timestamp');
   assert.throws(
     () =>
       validateCatalog(
@@ -69,6 +70,30 @@ test('catalog bounds the per-file scan window', () => {
         { RELAY_PASSWORD: 'secret', SSH_PASSWORD: 'secret' }
       ),
     /source scanLines is invalid/
+  );
+});
+
+test('catalog accepts the WAF compact rotation patterns', () => {
+  for (const rotationPattern of ['compact-hour', 'compact-day']) {
+    const catalog = validateCatalog(
+      fixture({
+        sources: [{ id: 'meta', label: 'Meta', includeRotated: true, rotationPattern, paths: ['/srv/log/meta.log'] }],
+      }),
+      { RELAY_PASSWORD: 'secret', SSH_PASSWORD: 'secret' }
+    );
+    assert.equal(catalog.profiles[0].sources[0].rotationPattern, rotationPattern);
+  }
+  assert.throws(
+    () =>
+      validateCatalog(
+        fixture({
+          sources: [
+            { id: 'meta', label: 'Meta', includeRotated: true, rotationPattern: 'shell-glob', paths: ['/srv/log/meta.log'] },
+          ],
+        }),
+        { RELAY_PASSWORD: 'secret', SSH_PASSWORD: 'secret' }
+      ),
+    /source rotationPattern is invalid/
   );
 });
 
@@ -103,5 +128,54 @@ test('catalog accepts an optional post-SSH entry command without exposing it pub
         SSH_PASSWORD: 'secret',
       }),
     /entryPrompt is invalid/
+  );
+});
+
+test('catalog exposes only the safe CNAP discovery capability', () => {
+  const catalog = validateCatalog(
+    fixture({
+      discovery: {
+        type: 'cnap',
+        account: 'example-account',
+        environment: 'dev',
+        cluster: 'example-cluster',
+        application: 'php-meta',
+        container: 'php-meta',
+      },
+    }),
+    { RELAY_PASSWORD: 'secret', SSH_PASSWORD: 'secret' }
+  );
+  assert.deepEqual(catalog.profiles[0].discovery, {
+    type: 'cnap',
+    account: 'example-account',
+    environment: 'dev',
+    cluster: 'example-cluster',
+    application: 'php-meta',
+    container: 'php-meta',
+    podPrefix: 'php-meta-',
+  });
+  assert.deepEqual(publicCatalog(catalog).profiles[0].instanceDiscovery, { type: 'cnap', label: 'CNAP Pod' });
+  assert.equal('account' in publicCatalog(catalog).profiles[0].instanceDiscovery, false);
+});
+
+test('catalog rejects mixing a dynamic target with a fixed entry command', () => {
+  assert.throws(
+    () =>
+      validateCatalog(
+        fixture({
+          entryCommand: 'enter-fixed-pod',
+          entryPrompt: 'pod\\$ $',
+          discovery: {
+            type: 'cnap',
+            account: 'example-account',
+            environment: 'dev',
+            cluster: 'example-cluster',
+            application: 'php-meta',
+            container: 'php-meta',
+          },
+        }),
+        { RELAY_PASSWORD: 'secret', SSH_PASSWORD: 'secret' }
+      ),
+    /entryCommand and discovery cannot be used together/
   );
 });

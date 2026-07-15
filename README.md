@@ -9,7 +9,8 @@ The MVP is intentionally an on-demand viewer. It does not ingest, index, or pers
 ## Features
 
 - Grafana Explore time range, log levels, details, highlighting, and table view.
-- Environment/service/log selectors backed by a local catalog.
+- Environment/service/Running-Pod/log selectors backed by a local catalog.
+- Dynamic CNAP Pod discovery with a short-lived 15-second discovery cache.
 - Plain-text and request-ID filters.
 - Persistent Relay/SSH sessions with a one-hour idle timeout.
 - Missing files are skipped, which supports optional or rotated log files.
@@ -24,6 +25,7 @@ Grafana Explore
   -> local Relay Logs gateway
   -> persistent interactive Relay session
   -> SSH target
+  -> optional dynamic CNAP Pod discovery and cnap exec
   -> read-only awk scan of configured log files
 ```
 
@@ -76,15 +78,17 @@ Requirements: Node.js 22 or newer, Docker Desktop, `expect`, the company Relay c
 
 ## Catalog
 
-Each profile describes one Relay/SSH target and one or more named log sources. A log source contains exact absolute paths; unreadable or missing paths are ignored.
+Each profile describes one Relay/SSH target and one or more named log sources. A CNAP profile also declares a
+`discovery` block; the UI lists its current Running Pods and queries the selected Pod. A log source contains exact
+absolute paths; unreadable or missing paths are ignored.
 
 ```json
 {
   "version": 1,
   "profiles": {
-    "service-sandbox": {
-      "label": "Service sandbox",
-      "environment": "sandbox",
+    "service-dev-cnap": {
+      "label": "Service dev CNAP",
+      "environment": "dev",
       "service": "service-name",
       "relayCommand": "/path/to/relay-cli",
       "relayArgs": ["login", "-u", "your-user"],
@@ -93,8 +97,14 @@ Each profile describes one Relay/SSH target and one or more named log sources. A
       "sshTarget": "reader@sandbox.example.invalid",
       "sshPrompt": "[$#] $",
       "sshPasswordEnv": "RELAY_LOGS_SSH_PASSWORD",
-      "entryCommand": "",
-      "entryPrompt": "",
+      "discovery": {
+        "type": "cnap",
+        "account": "your-account",
+        "environment": "dev",
+        "cluster": "your-cluster",
+        "application": "service-meta",
+        "container": "service-meta"
+      },
       "timezone": "Asia/Shanghai",
       "utcOffsetMinutes": 480,
       "sources": [
@@ -103,6 +113,7 @@ Each profile describes one Relay/SSH target and one or more named log sources. A
           "label": "Application logs",
           "scanLines": 200000,
           "includeRotated": true,
+          "rotationPattern": "compact-hour",
           "paths": ["/srv/example/log/application.log"]
         }
       ]
@@ -122,9 +133,10 @@ curl http://127.0.0.1:4319/health
 
 Binding outside loopback requires `RELAY_LOGS_API_TOKEN`. This is used by the Docker development launcher because Grafana reaches the macOS host through `host.docker.internal`.
 
-`entryCommand` and `entryPrompt` are optional. Use them when the SSH host is only an intermediate machine and the
-query shell lives one level deeper, for example inside a CNAP container. The command runs once when the persistent
-session starts; queries then reuse the resulting shell.
+For CNAP, prefer the structured `discovery` block. The gateway runs `cnap get pod -o json` behind Relay/SSH, filters
+the configured application prefix to Running Pods, and keeps a discovery session plus a persistent query session for
+each selected Pod. `entryCommand` and `entryPrompt` remain available for fixed non-CNAP shells, but cannot be combined
+with `discovery`.
 
 ## Verification
 
@@ -137,17 +149,18 @@ npm run test:ci
 
 ## Rotated logs
 
-Set `includeRotated` to `true` when a configured base file is rotated with a timestamp suffix such as
-`application.log.2026-07-15_12:00:01`. The gateway selects only the rotated files that can cover the Grafana time range,
-plus the current file when applicable. Keyword and request-ID searches use fixed-string `grep` before parsing historical
-files, so the gateway does not run the slower parser over every line.
+Set `includeRotated` to `true` and choose the matching `rotationPattern`. Supported values are `timestamp` for
+`application.log.2026-07-15_12:00:01` (the default), `compact-hour` for `application.log.2026071512`, and
+`compact-day` for `application.log.20260715`. The gateway selects only the rotated files that can cover the Grafana
+time range, plus the current file when applicable. Keyword and request-ID searches use fixed-string `grep` before
+parsing historical files, so the gateway does not run the slower parser over every line.
 
 At most 64 files can be selected by one query. Use a narrower Grafana time range if that guard is reached.
 
 ## MVP limitations
 
-- Timestamp-suffixed rotation is supported; host/pod discovery and other rotation naming schemes are not included yet.
-- Pipe-delimited ADAS/PHP log parsing is implemented. Other formats need dedicated parsers.
+- Running CNAP Pods are discovered dynamically. Static host discovery is not included yet.
+- ADAS pipe logs, WAF Go prefixed logs, and WAF PHP prefixed pipe logs are parsed. Other formats need dedicated parsers.
 - Current files and unfiltered historical queries are bounded by `scanLines` (200,000 by default). Keyword/request-ID
   searches scan the selected historical files with fixed-string `grep` first.
-- No live tailing, log context, cross-profile fan-out, or local log persistence.
+- No live tailing, log context, cross-profile/Pod fan-out, or local log persistence.

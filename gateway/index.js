@@ -2,6 +2,7 @@
 'use strict';
 
 const { loadCatalog } = require('./lib/catalog');
+const { CnapDiscoveryService } = require('./lib/cnap');
 const { createServer } = require('./lib/server');
 const { SessionPool } = require('./lib/session-pool');
 
@@ -21,7 +22,8 @@ function main(env = process.env) {
   }
   const catalog = loadCatalog({ env });
   const sessionPool = new SessionPool();
-  const server = createServer({ catalog, sessionPool, token, queryTimeoutMs });
+  const instanceDiscovery = new CnapDiscoveryService({ sessionPool, timeoutMs: queryTimeoutMs });
+  const server = createServer({ catalog, sessionPool, instanceDiscovery, token, queryTimeoutMs });
   server.listen(port, host, () => {
     process.stdout.write(`Relay Logs gateway listening on http://${host}:${port}\n`);
   });
