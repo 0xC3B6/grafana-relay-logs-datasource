@@ -5,7 +5,10 @@ const assert = require('node:assert/strict');
 const {
   CnapDiscoveryService,
   buildCnapEntryCommand,
+  buildCnapExecScript,
   buildCnapPodListScript,
+  cnapControlProfile,
+  cnapControlSessionId,
   cnapInstanceProfile,
   parseCnapPods,
 } = require('../lib/cnap');
@@ -46,6 +49,36 @@ test('CNAP scripts use fixed commands and build a validated persistent Pod entry
   const instanceProfile = cnapInstanceProfile({ id: 'p', discovery, sshPrompt: '[$#] $' }, 'php-meta-a');
   assert.equal(instanceProfile.id, 'p:cnap:php-meta-a');
   assert.equal(instanceProfile.entryPrompt, '[$#] $');
+});
+
+test('CNAP aggregate execution uses a read-only one-shot command inside the selected Pod', () => {
+  const script = buildCnapExecScript(discovery, 'php-meta-a', '#!/usr/bin/env bash\nprintf test\n');
+  assert.match(script, /--no-update exec 'php-meta-a'/);
+  assert.match(script, /-A 'account-a'/);
+  assert.match(script, /-E 'dev'/);
+  assert.match(script, /-C 'cluster-a'/);
+  assert.match(script, /-c 'php-meta'/);
+  assert.match(script, /--readonly -- bash -c/);
+  assert.doesNotMatch(script, /printf test/);
+  assert.throws(() => buildCnapExecScript(discovery, 'another-app-a', 'true'), /selected Pod is invalid/);
+});
+
+test('CNAP control sessions are shared only by profiles using the same Relay and SSH connection', () => {
+  const connection = {
+    id: 'profile-a',
+    relayCommand: '/bin/relay',
+    relayArgs: ['login'],
+    relayPrompt: 'RELAY> \\$',
+    sshTarget: 'reader@example.invalid',
+    sshPrompt: '[$#] $',
+  };
+  const sibling = { ...connection, id: 'profile-b' };
+  assert.equal(cnapControlSessionId(connection), cnapControlSessionId(sibling));
+  assert.equal(cnapControlProfile(connection).id, cnapControlProfile(sibling).id);
+  assert.notEqual(
+    cnapControlSessionId(connection),
+    cnapControlSessionId({ ...sibling, sshTarget: 'reader@other.example.invalid' })
+  );
 });
 
 test('CNAP discovery coalesces cached requests and refreshes a missing selected Pod', async () => {

@@ -33,7 +33,7 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
   }
 
   filterQuery(query: RelayLogQuery): boolean {
-    return Boolean(query.profile && query.source);
+    return Boolean((query.profile || query.project) && query.source);
   }
 
   async query(options: DataQueryRequest<RelayLogQuery>): Promise<DataQueryResponse> {
@@ -45,10 +45,15 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
       options.targets
         .filter((target) => this.filterQuery(target))
         .map(async (target) => {
-          const response = await this.request<RelayQueryResponse>('/query', {
+          const aggregate = this.isAggregateQuery(target);
+          const response = await this.request<RelayQueryResponse>(aggregate ? '/aggregate' : '/query', {
             method: 'POST',
             data: {
               profile: target.profile,
+              project: target.project,
+              service: target.service,
+              environment: target.environment,
+              runtime: target.runtime,
               source: target.source,
               instance: target.instance,
               search: target.search?.trim() || '',
@@ -76,6 +81,14 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
               custom: {
                 limit: response.data.stats.limit,
                 searchWords,
+                aggregate: aggregate
+                  ? {
+                      targets: response.data.stats.targets,
+                      succeeded: response.data.stats.succeeded,
+                      failed: response.data.stats.failed,
+                      warnings: response.data.warnings || [],
+                    }
+                  : undefined,
               },
             },
           });
@@ -83,6 +96,15 @@ export class DataSource extends DataSourceApi<RelayLogQuery, RelayLogsDataSource
     );
 
     return { data };
+  }
+
+  isAggregateQuery(target: RelayLogQuery): boolean {
+    return Boolean(
+      !target.profile ||
+        target.source === '*' ||
+        target.instance === '*' ||
+        [target.service, target.environment, target.runtime].includes('*')
+    );
   }
 
   async request<T>(url: string, options: { method?: string; data?: unknown } = {}) {

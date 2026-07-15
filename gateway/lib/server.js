@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
 const { findProfile, findTarget, publicCatalog } = require('./catalog');
+const { aggregateQuery } = require('./aggregate');
 const { cnapInstanceProfile } = require('./cnap');
 const { RelayLogsError } = require('./errors');
 const { parseLogOutput } = require('./log-parser');
@@ -113,9 +114,11 @@ function createHandler({ catalog, sessionPool, instanceDiscovery, token = '', lo
         const logs = parseLogOutput(output, {
           profileId: profile.id,
           sourceId: source.id,
+          project: profile.project,
           environment: profile.environment,
           service: profile.service,
-          instance: instance?.id,
+          runtime: profile.runtime,
+          instance: instance?.id || profile.instanceLabel,
           utcOffsetMinutes: profile.utcOffsetMinutes,
         });
         json(response, 200, {
@@ -125,9 +128,18 @@ function createHandler({ catalog, sessionPool, instanceDiscovery, token = '', lo
             limit: query.limit,
             truncated: logs.length >= query.limit,
             durationMs: Date.now() - started,
-            ...(instance ? { instance: instance.id } : {}),
+            instance: instance?.id || profile.instanceLabel,
           },
         });
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/aggregate') {
+        const body = await readJson(request);
+        json(
+          response,
+          200,
+          await aggregateQuery(body, { catalog, sessionPool, instanceDiscovery, queryTimeoutMs })
+        );
         return;
       }
       json(response, 404, { error: { code: 'not_found', message: 'Endpoint not found' } });

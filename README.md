@@ -9,7 +9,8 @@ The MVP is intentionally an on-demand viewer. It does not ingest, index, or pers
 ## Features
 
 - Grafana Explore time range, log levels, details, highlighting, and table view.
-- Environment/service/Running-Pod/log selectors backed by a local catalog.
+- Cascading project/service/environment/runtime/host-or-Pod/log selectors backed by a local catalog.
+- `All` at every level below project, with cross-profile, cross-environment, cross-runtime, multi-Pod, and multi-log aggregation.
 - Dynamic CNAP Pod discovery with a short-lived 15-second discovery cache.
 - Plain-text and request-ID filters.
 - Persistent Relay/SSH sessions with a one-hour idle timeout.
@@ -28,6 +29,10 @@ Grafana Explore
   -> optional dynamic CNAP Pod discovery and cnap exec
   -> read-only awk scan of configured log files
 ```
+
+An exact single-Pod query keeps using that Pod's persistent shell. An aggregate CNAP query reuses one Relay/SSH
+control session and executes a read-only one-shot command in every matching Running Pod, so it does not open a new
+Relay login for every Pod.
 
 ## Local quick start
 
@@ -76,6 +81,18 @@ Requirements: Node.js 22 or newer, Docker Desktop, `expect`, the company Relay c
 
 5. Open <http://127.0.0.1:3000/explore>, select **Relay Logs**, choose a configured target and log source, then run the query. The first query may request Relay authentication; later queries reuse the same session.
 
+## Aggregate queries
+
+Project is always explicit. Every lower selector offers `All`: service, environment, runtime, host/Pod, and log. The
+selected level defines the scope, and `All` fans out to all configured descendants. For example, WAF / bss-meta /
+dev / CNAP / All Running Pods / Service logs searches that source in every current Running Pod; WAF / All services /
+All environments / All runtimes / All hosts and Pods / All logs searches the whole configured WAF subtree.
+
+Results are merged by timestamp, deduplicated, and then one global limit is applied. A partial target failure does not
+discard successful results; aggregate statistics report attempted, successful, and failed targets. To bound remote
+work, one aggregate query is limited to 24 leaf targets and 1,000 returned lines. Narrow the scope or choose one log
+source if that guard is reached.
+
 ## Catalog
 
 Each profile describes one Relay/SSH target and one or more named log sources. A CNAP profile also declares a
@@ -88,8 +105,13 @@ absolute paths; unreadable or missing paths are ignored.
   "profiles": {
     "service-dev-cnap": {
       "label": "Service dev CNAP",
+      "project": "project-name",
+      "projectLabel": "Project name",
       "environment": "dev",
       "service": "service-name",
+      "runtime": "cnap",
+      "runtimeLabel": "CNAP",
+      "instanceLabel": "Service dev CNAP",
       "relayCommand": "/path/to/relay-cli",
       "relayArgs": ["login", "-u", "your-user"],
       "relayPrompt": "RELAY> \\$",
@@ -135,8 +157,9 @@ Binding outside loopback requires `RELAY_LOGS_API_TOKEN`. This is used by the Do
 
 For CNAP, prefer the structured `discovery` block. The gateway runs `cnap get pod -o json` behind Relay/SSH, filters
 the configured application prefix to Running Pods, and keeps a discovery session plus a persistent query session for
-each selected Pod. `entryCommand` and `entryPrompt` remain available for fixed non-CNAP shells, but cannot be combined
-with `discovery`.
+each exactly selected Pod. Aggregate queries reuse a shared Relay/SSH control session and run read-only one-shot
+commands in matching Pods. `entryCommand` and `entryPrompt` remain available for fixed non-CNAP shells, but cannot be
+combined with `discovery`.
 
 ## Verification
 
@@ -163,4 +186,4 @@ At most 64 files can be selected by one query. Use a narrower Grafana time range
 - ADAS pipe logs, WAF Go prefixed logs, and WAF PHP prefixed pipe logs are parsed. Other formats need dedicated parsers.
 - Current files and unfiltered historical queries are bounded by `scanLines` (200,000 by default). Keyword/request-ID
   searches scan the selected historical files with fixed-string `grep` first.
-- No live tailing, log context, cross-profile/Pod fan-out, or local log persistence.
+- No live tailing, log context, or local log persistence.

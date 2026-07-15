@@ -119,11 +119,24 @@ function validateProfile(id, profile, env) {
   if (discovery && profile.entryCommand) {
     throw new RelayLogsError('catalog_invalid', 'entryCommand and discovery cannot be used together', 500);
   }
+  const label = string(profile.label, 'profile label', { max: 128 });
+  const service = string(profile.service, 'service', { pattern: ID, max: 64 });
+  const project = string(profile.project || service, 'project', { pattern: ID, max: 64 });
+  const runtime = string(profile.runtime || (discovery ? 'cnap' : 'physical'), 'runtime', { pattern: ID, max: 64 });
   return Object.freeze({
     id: string(id, 'profile id', { pattern: ID, max: 64 }),
-    label: string(profile.label, 'profile label', { max: 128 }),
+    label,
+    project,
+    projectLabel: string(profile.projectLabel || project.toUpperCase(), 'project label', { max: 128 }),
     environment: string(profile.environment, 'environment', { pattern: ID, max: 64 }),
-    service: string(profile.service, 'service', { pattern: ID, max: 64 }),
+    service,
+    runtime,
+    runtimeLabel: string(
+      profile.runtimeLabel || (runtime === 'cnap' ? 'CNAP' : runtime === 'physical' ? 'Physical host' : runtime),
+      'runtime label',
+      { max: 128 }
+    ),
+    instanceLabel: string(profile.instanceLabel || label, 'instance label', { max: 128 }),
     relayCommand: string(profile.relayCommand, 'relay command', { pattern: COMMAND }),
     relayArgs: Object.freeze(relayArgs),
     relayPrompt: string(profile.relayPrompt, 'relay prompt', { max: 512 }),
@@ -174,8 +187,13 @@ function publicCatalog(catalog) {
     profiles: catalog.profiles.map((profile) => ({
       id: profile.id,
       label: profile.label,
+      project: profile.project,
+      projectLabel: profile.projectLabel,
       environment: profile.environment,
       service: profile.service,
+      runtime: profile.runtime,
+      runtimeLabel: profile.runtimeLabel,
+      instanceLabel: profile.instanceLabel,
       ...(profile.discovery
         ? { instanceDiscovery: { type: profile.discovery.type, label: 'CNAP Pod' } }
         : {}),

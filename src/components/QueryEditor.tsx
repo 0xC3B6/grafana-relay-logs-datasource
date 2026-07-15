@@ -6,6 +6,24 @@ import { CatalogInstance, CatalogProfile, RelayLogQuery, RelayLogsDataSourceOpti
 
 type Props = QueryEditorProps<DataSource, RelayLogQuery, RelayLogsDataSourceOptions>;
 
+const ALL = '*';
+
+function uniqueOptions(profiles: CatalogProfile[], value: (profile: CatalogProfile) => string, label = value) {
+  const options = new Map<string, string>();
+  for (const profile of profiles) {
+    options.set(value(profile), label(profile));
+  }
+  return [...options].map(([optionValue, optionLabel]) => ({ value: optionValue, label: optionLabel }));
+}
+
+function withAll(options: Array<{ value: string; label: string }>, label: string) {
+  return [{ value: ALL, label }, ...options];
+}
+
+function matchesScope(selected: string | undefined, actual: string) {
+  return !selected || selected === ALL || selected === actual;
+}
+
 export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) {
   const [profiles, setProfiles] = useState<CatalogProfile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,7 +64,19 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
     () => profiles.find((profile) => profile.id === query.profile),
     [profiles, query.profile]
   );
-  const discoveryProfileId = selectedProfile?.instanceDiscovery ? selectedProfile.id : undefined;
+  const scopedQuery = Boolean(query.project);
+  const project = query.project || selectedProfile?.project;
+  const service = scopedQuery ? query.service || ALL : selectedProfile?.service;
+  const environment = scopedQuery ? query.environment || ALL : selectedProfile?.environment;
+  const runtime = scopedQuery ? query.runtime || ALL : selectedProfile?.runtime;
+  const projectProfiles = profiles.filter((profile) => profile.project === project);
+  const serviceProfiles = projectProfiles.filter((profile) => matchesScope(service, profile.service));
+  const environmentProfiles = serviceProfiles.filter((profile) => matchesScope(environment, profile.environment));
+  const scopeProfiles = environmentProfiles.filter((profile) => matchesScope(runtime, profile.runtime));
+  const discoveryProfiles = scopeProfiles.filter((profile) => profile.instanceDiscovery);
+  const discoveryProfile =
+    scopeProfiles.length === 1 && discoveryProfiles.length === 1 ? discoveryProfiles[0] : undefined;
+  const discoveryProfileId = discoveryProfile?.id;
 
   useEffect(() => {
     let active = true;
@@ -79,22 +109,52 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
   const instancesError = instanceState.profileId === discoveryProfileId ? instanceState.error : '';
   const instancesLoading = Boolean(discoveryProfileId && instanceState.profileId !== discoveryProfileId);
 
-  const profileOptions = profiles.map((profile) => ({
-    label: `${profile.environment} / ${profile.service} / ${profile.label}`,
-    value: profile.id,
-  }));
-  const sourceOptions = (selectedProfile?.sources || []).map((source) => ({
-    label: source.label,
-    value: source.id,
-  }));
-  const instanceOptions = instances.map((instance) => ({ label: instance.label, value: instance.id }));
-  const effectiveInstance = instances.some((instance) => instance.id === query.instance)
-    ? query.instance
-    : instances[0]?.id;
+  const projectOptions = uniqueOptions(profiles, (profile) => profile.project, (profile) => profile.projectLabel);
+  const serviceOptions = withAll(uniqueOptions(projectProfiles, (profile) => profile.service), 'All services');
+  const environmentOptions = withAll(
+    uniqueOptions(serviceProfiles, (profile) => profile.environment),
+    'All environments'
+  );
+  const runtimeOptions = withAll(
+    uniqueOptions(environmentProfiles, (profile) => profile.runtime, (profile) => profile.runtimeLabel),
+    'All runtimes'
+  );
+  const physicalProfiles = scopeProfiles.filter((profile) => !profile.instanceDiscovery);
+  const hostOptions = withAll(
+    physicalProfiles.map((profile) => ({ label: profile.instanceLabel, value: profile.id })),
+    'All hosts'
+  );
+  const instanceOptions = withAll(
+    instances.map((instance) => ({ label: instance.label, value: instance.id })),
+    'All Running Pods'
+  );
+  const sourceMap = new Map<string, string>();
+  scopeProfiles.forEach((profile) => profile.sources.forEach((source) => sourceMap.set(source.id, source.label)));
+  const sourceOptions = withAll(
+    [...sourceMap].map(([value, label]) => ({ value, label })),
+    'All logs'
+  );
+  const effectiveInstance = scopedQuery
+    ? query.instance || ALL
+    : instances.some((instance) => instance.id === query.instance)
+      ? query.instance
+      : instances[0]?.id;
 
   const updateAndRun = (next: RelayLogQuery) => {
     onChange(next);
     onRunQuery();
+  };
+
+  const selectExactProfile = (profile: CatalogProfile, instance?: string) => {
+    updateAndRun({
+      ...query,
+      profile: profile.id,
+      project: profile.project,
+      service: profile.service,
+      environment: profile.environment,
+      runtime: profile.runtime,
+      instance,
+    });
   };
 
   const onTextChange = (field: 'search' | 'requestId') => (event: ChangeEvent<HTMLInputElement>) => {
@@ -104,6 +164,65 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
   const onLimitChange = (event: ChangeEvent<HTMLInputElement>) => {
     const limit = Number(event.target.value);
     onChange({ ...query, limit: Number.isFinite(limit) ? limit : 500 });
+  };
+
+  const instanceField = () => {
+    if (!runtime) {
+      return null;
+    }
+    if (runtime === 'physical') {
+      return (
+        <InlineField label="Host" labelWidth={12} grow>
+          <Combobox
+            id="query-editor-host"
+            options={hostOptions}
+            value={query.profile && physicalProfiles.some((profile) => profile.id === query.profile) ? query.profile : ALL}
+            disabled={physicalProfiles.length === 0}
+            placeholder="No physical hosts configured"
+            onChange={(option) => {
+              if (option.value === ALL) {
+                updateAndRun({ ...query, profile: undefined, instance: ALL });
+                return;
+              }
+              const profile = physicalProfiles.find((item) => item.id === option.value);
+              if (profile) {
+                selectExactProfile(profile);
+              }
+            }}
+          />
+        </InlineField>
+      );
+    }
+    if (runtime === 'cnap') {
+      return (
+        <InlineField label="CNAP Pod" labelWidth={12} grow>
+          <Combobox
+            id="query-editor-instance"
+            options={discoveryProfile ? instanceOptions : [{ value: ALL, label: 'All Running Pods' }]}
+            value={effectiveInstance || ALL}
+            disabled={instancesLoading}
+            placeholder={instancesLoading ? 'Discovering Running Pods…' : 'All Running Pods'}
+            onChange={(option) => {
+              if (option.value === ALL || !discoveryProfile) {
+                updateAndRun({ ...query, profile: undefined, instance: ALL });
+                return;
+              }
+              selectExactProfile(discoveryProfile, option.value);
+            }}
+          />
+        </InlineField>
+      );
+    }
+    return (
+      <InlineField label="Host / Pod" labelWidth={12} grow>
+        <Combobox
+          id="query-editor-instance-all"
+          options={[{ value: ALL, label: 'All hosts and Pods' }]}
+          value={ALL}
+          onChange={() => updateAndRun({ ...query, profile: undefined, instance: ALL })}
+        />
+      </InlineField>
+    );
   };
 
   return (
@@ -120,35 +239,98 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
         </Alert>
       )}
       <Stack gap={1} wrap="wrap">
-        <InlineField label="Environment / service" labelWidth={20} grow>
+        <InlineField label="Project" labelWidth={10} grow>
           <Combobox
-            id="query-editor-profile"
-            options={profileOptions}
-            value={query.profile}
-            placeholder="Select a configured target"
+            id="query-editor-project"
+            options={projectOptions}
+            value={project}
+            placeholder="Select a project"
             onChange={(option) =>
-              updateAndRun({ ...query, profile: option.value, source: undefined, instance: undefined })
+              updateAndRun({
+                ...query,
+                project: option.value,
+                service: ALL,
+                environment: ALL,
+                runtime: ALL,
+                profile: undefined,
+                instance: ALL,
+                source: undefined,
+              })
             }
           />
         </InlineField>
-        {selectedProfile?.instanceDiscovery && (
-          <InlineField label={selectedProfile.instanceDiscovery.label} labelWidth={12} grow>
-            <Combobox
-              id="query-editor-instance"
-              options={instanceOptions}
-              value={effectiveInstance}
-              disabled={instancesLoading || instances.length === 0}
-              placeholder={instancesLoading ? 'Discovering Running Pods…' : 'No Running Pods discovered'}
-              onChange={(option) => updateAndRun({ ...query, instance: option.value })}
-            />
-          </InlineField>
-        )}
+        <InlineField label="Service" labelWidth={10} grow>
+          <Combobox
+            id="query-editor-service"
+            options={serviceOptions}
+            value={service}
+            disabled={!project}
+            placeholder="Select a service"
+            onChange={(option) =>
+              updateAndRun({
+                ...query,
+                project,
+                service: option.value,
+                environment: ALL,
+                runtime: ALL,
+                profile: undefined,
+                instance: ALL,
+                source: undefined,
+              })
+            }
+          />
+        </InlineField>
+        <InlineField label="Environment" labelWidth={12} grow>
+          <Combobox
+            id="query-editor-environment"
+            options={environmentOptions}
+            value={environment}
+            disabled={!project || !service}
+            placeholder="Select an environment"
+            onChange={(option) =>
+              updateAndRun({
+                ...query,
+                project,
+                service,
+                environment: option.value,
+                runtime: ALL,
+                profile: undefined,
+                instance: ALL,
+                source: undefined,
+              })
+            }
+          />
+        </InlineField>
+      </Stack>
+      <Stack gap={1} wrap="wrap">
+        <InlineField label="Runtime" labelWidth={10} grow>
+          <Combobox
+            id="query-editor-runtime"
+            options={runtimeOptions}
+            value={runtime}
+            disabled={!project || !service || !environment}
+            placeholder="Select a runtime"
+            onChange={(option) =>
+              updateAndRun({
+                ...query,
+                project,
+                service,
+                environment,
+                runtime: option.value,
+                profile: undefined,
+                instance: ALL,
+                source: undefined,
+              })
+            }
+          />
+        </InlineField>
+        {instanceField()}
         <InlineField label="Log" labelWidth={8} grow>
           <Combobox
             id="query-editor-source"
             options={sourceOptions}
             value={query.source}
-            disabled={!selectedProfile}
+            disabled={!project || scopeProfiles.length === 0}
             placeholder="Select a log source"
             onChange={(option) => updateAndRun({ ...query, source: option.value })}
           />
@@ -182,7 +364,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
             width={10}
             type="number"
             min={1}
-            max={2000}
+            max={1000}
           />
         </InlineField>
       </Stack>

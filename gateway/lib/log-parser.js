@@ -83,8 +83,10 @@ function parseLogOutput(output, context) {
       id,
       requestId,
       labels: {
+        ...(context.project ? { project: context.project } : {}),
         environment: context.environment,
         service: context.service,
+        ...(context.runtime ? { runtime: context.runtime } : {}),
         source: context.sourceId,
         ...(context.instance ? { instance: context.instance } : {}),
         file: path.basename(file),

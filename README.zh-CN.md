@@ -9,7 +9,8 @@ MVP 定位是“按需远程查日志”，不会采集、索引或在本地持�
 ## 已支持
 
 - 使用 Grafana Explore 的时间范围、日志级别、详情、高亮和表格视图。
-- 按环境、服务、当前 Running Pod 和日志源选择查询目标。
+- 按项目、服务、环境、运行形态、具体主机或 Running Pod、日志源逐级选择查询目标。
+- 项目以下每一层均支持 `All`，可跨服务、跨环境、跨运行形态、多 Pod、多日志源聚合查询。
 - CNAP Pod 动态发现，Pod 列表使用 15 秒短缓存。
 - 普通文本和 Request ID 筛选。
 - Relay/SSH 持久会话，一小时空闲回收。
@@ -28,6 +29,8 @@ Grafana Explore
   -> 可选的 CNAP Pod 动态发现和 cnap exec
   -> 只读 awk 扫描目录中配置的日志文件
 ```
+
+精确到单个 Pod 的查询继续复用该 Pod 的持久 Shell；CNAP 聚合查询则复用一条 Relay/SSH 控制会话，再对每个匹配的 Running Pod 执行一次只读命令，不会按 Pod 重复登录 Relay。
 
 ## 本地启动
 
@@ -76,11 +79,19 @@ Grafana Explore
 
 5. 打开 <http://127.0.0.1:3000/explore>，选择 **Relay Logs**，再选择环境/服务和日志源。第一次查询可能触发一次 Relay 身份认证，之后会复用同一会话。
 
+## All 与聚合查询
+
+项目必须明确选择；项目以下的服务、环境、运行形态、主机/Pod、日志源都提供 `All`。停在哪个层级，就会把该层级下已配置的所有子节点作为查询范围。例如 `WAF / bss-meta / dev / CNAP / All Running Pods / Service logs` 会查当前全部 Running Pod；`WAF / All services / All environments / All runtimes / All hosts and Pods / All logs` 会查整个已配置的 WAF 子树。
+
+网关会按时间统一合并和去重，最后只应用一次全局 LIMIT。部分目标失败时，成功结果仍会返回，并在聚合统计中给出目标总数、成功数和失败数。为了限制远端开销，单次聚合最多展开 24 个叶子目标、最多返回 1000 行；触发保护时需要缩小层级或只选一个日志源。
+
 ## 配置原则
 
+- UI 目录固定为 `项目 → 服务 → 环境 → 运行形态 → 主机/Pod → 日志源`。例如 ADAS 下可区分 `php-meta`、`go-meta`，同一环境再区分物理机和 CNAP；WAF 下可区分 `waf-meta`、`bss-meta`。
+- profile 使用 `project`、`projectLabel`、`service`、`environment`、`runtime`、`runtimeLabel` 描述目录层级；静态目标通过 `instanceLabel` 提供主机显示名。旧目录缺少这些字段时仍按服务和连接类型生成兼容默认值。
 - 一个 profile 对应一个 Relay/SSH 入口；CNAP profile 通过 `discovery` 配置账号、环境、集群、应用和容器。
 - 网关在 Relay/SSH 后执行 `cnap get pod -o json`，只向 UI 返回匹配应用且处于 Running 状态的 Pod。
-- 网关为发现操作和当前选择的 Pod 分别维护持久会话；首次进入 Pod 后，连续查询会复用容器 Shell。
+- 网关为发现操作和精确选择的 Pod 分别维护持久会话；首次进入 Pod 后，连续查询会复用容器 Shell。聚合查询复用共享 Relay/SSH 控制会话，对各 Pod 执行只读的一次性命令。
 - 重新选择查询目标或重新打开页面时会刷新 Pod 下拉框；Pod 列表只保留 15 秒短缓存。
 - ADAS 高防等固定物理机无需 `discovery`，仍使用静态 profile。
 - 一个 profile 可以配置多个日志源，例如 PHP meta、Go meta 或 engine 日志。
@@ -105,5 +116,5 @@ npm run test:ci
 
 - 静态主机自动发现，以及当前三种格式以外的日志轮转命名。
 - 除 ADAS 管道、WAF Go 前缀和 WAF PHP 前缀管道格式以外的日志解析器。
-- 跨环境或跨 Pod 聚合查询、实时 tail、上下文展开和本地日志持久化。
+- 实时 tail、上下文展开和本地日志持久化。
 - 像 Loki 一样的索引检索；时间跨度过大的查询仍需要远端扫描文件。

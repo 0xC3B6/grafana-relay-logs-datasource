@@ -10,16 +10,20 @@ test('parses ADAS pipe logs into Grafana log fields', () => {
   const [entry] = parseLogOutput(output, {
     profileId: 'adas-sandbox',
     sourceId: 'php-meta',
+    project: 'adas',
     environment: 'sandbox',
     service: 'adas',
+    runtime: 'physical',
     utcOffsetMinutes: 480,
   });
   assert.equal(entry.timestamp, Date.UTC(2026, 6, 14, 12, 3, 43));
   assert.equal(entry.severity, 'trace');
   assert.equal(entry.requestId, 'request-example');
   assert.deepEqual(entry.labels, {
+    project: 'adas',
     environment: 'sandbox',
     service: 'adas',
+    runtime: 'physical',
     source: 'php-meta',
     file: 'meta-server.log',
   });
@@ -45,8 +49,10 @@ test('parses WAF Go logs with fractional timestamps and REQ_ID', () => {
   const [entry] = parseLogOutput(output, {
     profileId: 'waf-dev-meta',
     sourceId: 'service',
+    project: 'waf',
     environment: 'dev',
     service: 'waf-meta',
+    runtime: 'cnap',
     instance: 'waf-meta-go-online-example',
     utcOffsetMinutes: 480,
   });
@@ -62,8 +68,10 @@ test('parses WAF PHP pipe logs with prefixed severity', () => {
   const [entry] = parseLogOutput(output, {
     profileId: 'waf-dev-bss',
     sourceId: 'warning',
+    project: 'waf',
     environment: 'dev',
     service: 'bss-meta',
+    runtime: 'cnap',
     utcOffsetMinutes: 480,
   });
   assert.equal(entry.timestamp, Date.UTC(2026, 6, 15, 9, 0, 34));

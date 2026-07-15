@@ -3,6 +3,10 @@ import { DataQuery } from '@grafana/schema';
 
 export interface RelayLogQuery extends DataQuery {
   profile?: string;
+  project?: string;
+  service?: string;
+  environment?: string;
+  runtime?: string;
   source?: string;
   instance?: string;
   search?: string;
@@ -22,8 +26,13 @@ export interface CatalogSource {
 export interface CatalogProfile {
   id: string;
   label: string;
+  project: string;
+  projectLabel: string;
   environment: string;
   service: string;
+  runtime: string;
+  runtimeLabel: string;
+  instanceLabel: string;
   instanceDiscovery?: {
     type: 'cnap';
     label: string;
@@ -62,7 +71,16 @@ export interface RelayQueryResponse {
     truncated: boolean;
     durationMs: number;
     instance?: string;
+    targets?: number;
+    succeeded?: number;
+    failed?: number;
   };
+  warnings?: Array<{
+    profile: string;
+    source: string;
+    instance: string;
+    code: string;
+  }>;
 }
 
 export interface RelayLogsDataSourceOptions extends DataSourceJsonData {}

@@ -5,8 +5,13 @@ const catalog = {
     {
       id: 'adas-sandbox',
       label: 'ADAS sandbox',
+      project: 'adas',
+      projectLabel: 'ADAS',
       environment: 'sandbox',
-      service: 'adas',
+      service: 'php-meta',
+      runtime: 'cnap',
+      runtimeLabel: 'CNAP',
+      instanceLabel: 'ADAS sandbox CNAP',
       instanceDiscovery: { type: 'cnap', label: 'CNAP Pod' },
       sources: [{ id: 'php-meta', label: 'PHP meta logs' }],
     },
@@ -21,7 +26,10 @@ test('smoke: should render query editor', async ({ panelEditPage, readProvisione
   const ds = await readProvisionedDataSource({ fileName: 'datasources.yml' });
   await panelEditPage.datasource.set(ds.name);
   const row = panelEditPage.getQueryEditorRow('A');
-  await expect(row.getByRole('combobox', { name: 'Environment / service' })).toBeVisible();
+  await expect(row.getByRole('combobox', { name: 'Project' })).toBeVisible();
+  await expect(row.getByRole('combobox', { name: 'Service' })).toBeVisible();
+  await expect(row.getByRole('combobox', { name: 'Environment' })).toBeVisible();
+  await expect(row.getByRole('combobox', { name: 'Runtime' })).toBeVisible();
   await expect(row.getByRole('textbox', { name: 'Contains' })).toBeVisible();
   await expect(row.getByRole('textbox', { name: 'Request ID' })).toBeVisible();
 });
@@ -42,7 +50,14 @@ test('data query should return a log frame', async ({ panelEditPage, readProvisi
             severity: 'info',
             id: 'log-1',
             requestId: 'request-example',
-            labels: { environment: 'sandbox', service: 'adas', source: 'php-meta', file: 'meta-server.log' },
+            labels: {
+              project: 'adas',
+              environment: 'sandbox',
+              service: 'php-meta',
+              runtime: 'cnap',
+              source: 'php-meta',
+              file: 'meta-server.log',
+            },
           },
         ],
         stats: { returned: 1, limit: 500, truncated: false, durationMs: 10 },
@@ -52,13 +67,29 @@ test('data query should return a log frame', async ({ panelEditPage, readProvisi
   const ds = await readProvisionedDataSource({ fileName: 'datasources.yml' });
   await panelEditPage.datasource.set(ds.name);
   const row = panelEditPage.getQueryEditorRow('A');
-  const profile = row.getByRole('combobox', { name: 'Environment / service' });
-  await expect(profile).toBeEnabled();
-  await profile.fill('sandbox');
-  await profile.press('ArrowDown');
-  await profile.press('Enter');
+  const project = row.getByRole('combobox', { name: 'Project' });
+  await expect(project).toBeEnabled();
+  await project.fill('ADAS');
+  await project.press('ArrowDown');
+  await project.press('Enter');
+  const service = row.getByRole('combobox', { name: 'Service' });
+  await expect(service).toHaveValue('All services');
+  await service.fill('php-meta');
+  await service.press('ArrowDown');
+  await service.press('Enter');
+  const environment = row.getByRole('combobox', { name: 'Environment' });
+  await expect(environment).toHaveValue('All environments');
+  await environment.fill('sandbox');
+  await environment.press('ArrowDown');
+  await environment.press('Enter');
+  const runtime = row.getByRole('combobox', { name: 'Runtime' });
+  await expect(runtime).toHaveValue('All runtimes');
+  await runtime.fill('CNAP');
+  await runtime.press('ArrowDown');
+  await runtime.press('Enter');
   const pod = row.getByRole('combobox', { name: 'CNAP Pod' });
   await expect(pod).toBeEnabled();
+  await expect(pod).toHaveValue('All Running Pods');
   await pod.fill('php-meta-a');
   await pod.press('ArrowDown');
   await pod.press('Enter');

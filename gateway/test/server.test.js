@@ -60,6 +60,8 @@ test('gateway exposes a safe catalog and structured log results', async () => {
   await withServer(async (baseUrl) => {
     const catalog = await fetch(`${baseUrl}/catalog`).then((response) => response.json());
     assert.equal(catalog.profiles[0].id, 'adas-sandbox');
+    assert.equal(catalog.profiles[0].project, 'adas');
+    assert.equal(catalog.profiles[0].runtime, 'physical');
     assert.equal(catalog.profiles[0].sshTarget, undefined);
 
     const response = await fetch(`${baseUrl}/query`, {
@@ -76,6 +78,9 @@ test('gateway exposes a safe catalog and structured log results', async () => {
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.logs[0].requestId, 'req-1');
+    assert.equal(body.logs[0].labels.project, 'adas');
+    assert.equal(body.logs[0].labels.runtime, 'physical');
+    assert.equal(body.logs[0].labels.instance, 'ADAS sandbox');
     assert.equal(body.stats.returned, 1);
   });
 });
@@ -89,6 +94,32 @@ test('gateway rejects unknown targets before opening a Relay session', async () 
     });
     assert.equal(response.status, 400);
     assert.equal((await response.json()).error.code, 'target_not_found');
+  });
+});
+
+test('gateway exposes project-scoped aggregate queries', async () => {
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/aggregate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        project: 'adas',
+        service: '*',
+        environment: '*',
+        runtime: '*',
+        instance: '*',
+        source: 'meta',
+        from: Date.UTC(2026, 6, 14, 12),
+        to: Date.UTC(2026, 6, 14, 13),
+        limit: 50,
+      }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.logs[0].labels.project, 'adas');
+    assert.equal(body.stats.targets, 1);
+    assert.equal(body.stats.succeeded, 1);
+    assert.equal(body.stats.failed, 0);
   });
 });
 

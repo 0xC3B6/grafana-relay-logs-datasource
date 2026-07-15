@@ -3,8 +3,13 @@
   "profiles": {
     "service-dev-cnap": {
       "label": "Service dev CNAP",
+      "project": "project-name",
+      "projectLabel": "Project name",
       "environment": "dev",
       "service": "service-name",
+      "runtime": "cnap",
+      "runtimeLabel": "CNAP",
+      "instanceLabel": "Service dev CNAP",
       "relayCommand": "/path/to/relay-cli",
       "relayArgs": ["login", "-u", "your-user"],
       "relayPrompt": "RELAY> \\$",

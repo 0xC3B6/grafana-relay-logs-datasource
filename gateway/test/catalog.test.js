@@ -35,12 +35,53 @@ test('catalog exposes only UI-safe fields', () => {
       {
         id: 'adas-sandbox',
         label: 'ADAS sandbox',
+        project: 'adas',
+        projectLabel: 'ADAS',
         environment: 'sandbox',
         service: 'adas',
+        runtime: 'physical',
+        runtimeLabel: 'Physical host',
+        instanceLabel: 'ADAS sandbox',
         sources: [{ id: 'meta', label: 'Meta' }],
       },
     ],
   });
+});
+
+test('catalog exposes an explicit project hierarchy without leaking connection details', () => {
+  const catalog = validateCatalog(
+    fixture({
+      project: 'waf',
+      projectLabel: 'WAF',
+      service: 'bss-meta',
+      runtime: 'cnap',
+      runtimeLabel: 'CNAP',
+      instanceLabel: 'WAF bss-meta target',
+    }),
+    { RELAY_PASSWORD: 'secret', SSH_PASSWORD: 'secret' }
+  );
+  const [profile] = publicCatalog(catalog).profiles;
+  assert.deepEqual(
+    {
+      project: profile.project,
+      projectLabel: profile.projectLabel,
+      service: profile.service,
+      environment: profile.environment,
+      runtime: profile.runtime,
+      runtimeLabel: profile.runtimeLabel,
+      instanceLabel: profile.instanceLabel,
+    },
+    {
+      project: 'waf',
+      projectLabel: 'WAF',
+      service: 'bss-meta',
+      environment: 'sandbox',
+      runtime: 'cnap',
+      runtimeLabel: 'CNAP',
+      instanceLabel: 'WAF bss-meta target',
+    }
+  );
+  assert.equal(profile.sshTarget, undefined);
 });
 
 test('catalog rejects relative log paths', () => {

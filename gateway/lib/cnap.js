@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const { RelayLogsError } = require('./errors');
 const { shellQuote } = require('./query');
 
@@ -53,8 +54,54 @@ function buildCnapEntryCommand(discovery, instance) {
   )} --bash`;
 }
 
+function buildCnapExecScript(discovery, instance, script) {
+  if (!POD_NAME.test(instance) || !instance.startsWith(discovery.podPrefix)) {
+    throw new RelayLogsError('instance_invalid', 'The selected Pod is invalid', 400);
+  }
+  const encodedScript = Buffer.from(script, 'utf8').toString('base64');
+  return `#!/usr/bin/env bash
+set -u
+set -o pipefail
+export LC_ALL=C
+
+nonce="\${1:-}"
+case "$nonce" in
+  ''|*[!a-f0-9]*) exit 15 ;;
+esac
+marker="__RELAY_LOGS_\${nonce}"
+cnap=${cnapBinary()}
+
+"$cnap" --no-update exec ${shellQuote(instance)} \
+  -A ${shellQuote(discovery.account)} \
+  -E ${shellQuote(discovery.environment)} \
+  -C ${shellQuote(discovery.cluster)} \
+  -c ${shellQuote(discovery.container)} \
+  --readonly -- bash -c "\$(printf '%s' '${encodedScript}' | base64 -d)" relay-logs "$nonce"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  printf '%s_BEGIN__\n\n%s_END__\n%s_STATUS__REMOTE_ERROR\n' "$marker" "$marker" "$marker"
+fi
+exit 0
+`;
+}
+
+function cnapControlSessionId(profile) {
+  const identity = JSON.stringify([
+    profile.relayCommand,
+    profile.relayArgs,
+    profile.relayPrompt,
+    profile.relayPasswordPrompt,
+    profile.relayPassword,
+    profile.sshTarget,
+    profile.sshPrompt,
+    profile.sshPasswordPrompt,
+    profile.sshPassword,
+  ]);
+  return `cnap-control:${crypto.createHash('sha256').update(identity).digest('hex').slice(0, 24)}`;
+}
+
 function cnapControlProfile(profile) {
-  return { ...profile, id: `${profile.id}:cnap-discovery`, entryCommand: '', entryPrompt: '' };
+  return { ...profile, id: cnapControlSessionId(profile), entryCommand: '', entryPrompt: '' };
 }
 
 function cnapInstanceProfile(profile, instance) {
@@ -170,8 +217,10 @@ module.exports = {
   DEFAULT_DISCOVERY_TTL_MS,
   POD_NAME,
   buildCnapEntryCommand,
+  buildCnapExecScript,
   buildCnapPodListScript,
   cnapControlProfile,
+  cnapControlSessionId,
   cnapInstanceProfile,
   parseCnapPods,
 };
