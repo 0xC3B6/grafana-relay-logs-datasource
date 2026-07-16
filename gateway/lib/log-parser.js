@@ -2,6 +2,11 @@
 
 const crypto = require('node:crypto');
 const path = require('node:path');
+const zlib = require('node:zlib');
+const { RelayLogsError } = require('./errors');
+
+const COMPRESSED_PAYLOAD_MARKER = '__RELAY_LOGS_PAYLOAD_GZIP_BASE64__';
+const MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
 
 const ADAS_PIPE_LINE =
   /^\s*([A-Za-z]+)\s*\|\s*([^|]*)\|\s*([^|]*)\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*\|/;
@@ -33,6 +38,20 @@ function severity(value) {
   return 'unknown';
 }
 
+function decodeLogPayload(output) {
+  const buffer = Buffer.isBuffer(output) ? output : Buffer.from(String(output), 'utf8');
+  const text = buffer.toString('ascii').trimStart();
+  if (!text.startsWith(COMPRESSED_PAYLOAD_MARKER)) {
+    return buffer;
+  }
+  const encoded = text.slice(COMPRESSED_PAYLOAD_MARKER.length).replace(/\s/g, '');
+  try {
+    return zlib.gunzipSync(Buffer.from(encoded, 'base64'), { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+  } catch (_error) {
+    throw new RelayLogsError('transport_invalid', 'Relay log payload could not be decoded', 502);
+  }
+}
+
 function parseLine(body) {
   const adas = ADAS_PIPE_LINE.exec(body);
   if (adas) {
@@ -51,7 +70,7 @@ function parseLine(body) {
 }
 
 function parseLogOutput(output, context) {
-  const lines = Buffer.isBuffer(output) ? output.toString('utf8').split(/\r?\n/) : String(output).split(/\r?\n/);
+  const lines = decodeLogPayload(output).toString('utf8').split(/\r?\n/);
   const result = [];
   for (const encodedLine of lines) {
     if (!encodedLine) {
@@ -96,4 +115,11 @@ function parseLogOutput(output, context) {
   return result;
 }
 
-module.exports = { parseLogOutput, severity, timestampToEpoch };
+module.exports = {
+  COMPRESSED_PAYLOAD_MARKER,
+  MAX_DECOMPRESSED_BYTES,
+  decodeLogPayload,
+  parseLogOutput,
+  severity,
+  timestampToEpoch,
+};

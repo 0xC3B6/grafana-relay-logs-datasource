@@ -48,6 +48,8 @@ class PersistentSession {
     return new Promise((resolve, reject) => {
       const item = {
         script,
+        entryCommand: options.entryCommand || '',
+        entryPrompt: options.entryPrompt || '',
         timeoutMs: options.timeoutMs || 30_000,
         resolve,
         reject,
@@ -207,7 +209,12 @@ class PersistentSession {
     }
     const nonce = crypto.randomBytes(16).toString('hex');
     this.current.parser = new ResultParser(nonce, MAX_RESULT_BYTES);
-    this.child.stdin.write(encodeRequest(nonce, this.current.script));
+    this.child.stdin.write(
+      encodeRequest(nonce, this.current.script, {
+        entryCommand: this.current.entryCommand,
+        entryPrompt: this.current.entryPrompt,
+      })
+    );
   }
 
   failAll(category) {

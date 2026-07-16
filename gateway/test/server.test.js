@@ -189,11 +189,13 @@ test('gateway discovers Running Pods and executes a query in the selected Pod', 
   };
   const scripts = [];
   const executionProfiles = [];
+  const executionOptions = [];
   const sessionPool = {
     sessions: new Map(),
-    async execute(profile, script) {
+    async execute(profile, script, options) {
       executionProfiles.push(profile);
       scripts.push(script);
+      executionOptions.push(options);
       return Buffer.from('/srv/log/meta.log\tINFO | SERVICE | req-1 | 2026-07-14 20:03:43 | message\n');
     },
   };
@@ -218,8 +220,9 @@ test('gateway discovers Running Pods and executes a query in the selected Pod', 
       const body = await response.json();
       assert.deepEqual(resolved, ['php-meta-a']);
       assert.equal(scripts.length, 1);
-      assert.equal(executionProfiles[0].id, 'adas-sandbox:cnap:php-meta-a');
-      assert.match(executionProfiles[0].entryCommand, /--no-update exec 'php-meta-a'/);
+      assert.match(executionProfiles[0].id, /^cnap-control:/);
+      assert.match(executionOptions[0].entryCommand, /--no-update exec 'php-meta-a'/);
+      assert.equal(executionOptions[0].entryPrompt, catalog.profiles[0].sshPrompt);
       assert.equal(body.logs[0].labels.instance, 'php-meta-a');
       assert.equal(body.stats.instance, 'php-meta-a');
     },

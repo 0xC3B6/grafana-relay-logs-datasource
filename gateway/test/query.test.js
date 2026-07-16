@@ -6,9 +6,20 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { decodeLogPayload } = require('../lib/log-parser');
 const { buildRemoteScript, formatTime, normalizeQuery } = require('../lib/query');
 
 const profile = { timezone: 'Asia/Shanghai' };
+
+function queryBody(stdout, nonce) {
+  const start = `__RELAY_LOGS_${nonce}_BEGIN__\n`;
+  const end = `\n__RELAY_LOGS_${nonce}_END__`;
+  const startIndex = stdout.indexOf(start);
+  const endIndex = stdout.indexOf(end, startIndex + start.length);
+  assert.ok(startIndex >= 0, 'missing query begin marker');
+  assert.ok(endIndex >= 0, 'missing query end marker');
+  return decodeLogPayload(stdout.slice(startIndex + start.length, endIndex)).toString('utf8');
+}
 
 test('formats Grafana epoch milliseconds in the remote log timezone', () => {
   assert.equal(formatTime(Date.UTC(2026, 6, 14, 12, 3, 43), 'Asia/Shanghai'), '2026-07-14 20:03:43');
@@ -67,9 +78,10 @@ test('remote query discovers the rotated file covering the requested time range'
       { encoding: 'utf8' }
     );
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /TRIGGERED expected/);
-    assert.doesNotMatch(result.stdout, /TRIGGERED old/);
-    assert.doesNotMatch(result.stdout, /TRIGGERED later/);
+    const body = queryBody(result.stdout, nonce);
+    assert.match(body, /TRIGGERED expected/);
+    assert.doesNotMatch(body, /TRIGGERED old/);
+    assert.doesNotMatch(body, /TRIGGERED later/);
     assert.match(result.stdout, /_STATUS__OK/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -124,8 +136,9 @@ for (const fixture of [
         { encoding: 'utf8' }
       );
       assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, /REQ_ID\[expected\]/);
-      assert.doesNotMatch(result.stdout, /REQ_ID\[rejected\]/);
+      const body = queryBody(result.stdout, nonce);
+      assert.match(body, /REQ_ID\[expected\]/);
+      assert.doesNotMatch(body, /REQ_ID\[rejected\]/);
       assert.match(result.stdout, /_STATUS__OK/);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -159,9 +172,10 @@ test('remote query scans only the configured tail window', () => {
       encoding: 'utf8',
     });
     assert.equal(result.status, 0);
-    assert.doesNotMatch(result.stdout, /MATCH old/);
-    assert.match(result.stdout, /MATCH one/);
-    assert.match(result.stdout, /MATCH two/);
+    const body = queryBody(result.stdout, nonce);
+    assert.doesNotMatch(body, /MATCH old/);
+    assert.match(body, /MATCH one/);
+    assert.match(body, /MATCH two/);
     assert.match(result.stdout, /_STATUS__OK/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

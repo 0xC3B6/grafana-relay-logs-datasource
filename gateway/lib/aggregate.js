@@ -1,7 +1,7 @@
 'use strict';
 
 const { RelayLogsError } = require('./errors');
-const { buildCnapExecScript, cnapControlProfile } = require('./cnap');
+const { buildCnapEntryCommand, cnapControlProfile } = require('./cnap');
 const { buildRemoteScript, normalizeQuery } = require('./query');
 const { parseLogOutput } = require('./log-parser');
 
@@ -152,14 +152,19 @@ async function settleWithConcurrency(items, concurrency, worker, signal) {
 async function executeTarget(target, body, options) {
   const query = normalizeQuery(body, target.profile);
   let executionProfile = target.profile;
-  let script = buildRemoteScript(query, target.source);
+  const script = buildRemoteScript(query, target.source);
+  let entryCommand = '';
+  let entryPrompt = '';
   if (target.instance) {
     executionProfile = cnapControlProfile(target.profile);
-    script = buildCnapExecScript(target.profile.discovery, target.instance.id, script);
+    entryCommand = buildCnapEntryCommand(target.profile.discovery, target.instance.id);
+    entryPrompt = target.profile.entryPrompt || target.profile.sshPrompt;
   }
   const output = await options.sessionPool.execute(executionProfile, script, {
     timeoutMs: options.queryTimeoutMs,
     signal: options.signal,
+    entryCommand,
+    entryPrompt,
   });
   return parseLogOutput(output, {
     profileId: target.profile.id,

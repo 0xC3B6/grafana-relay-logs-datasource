@@ -90,9 +90,9 @@ test('aggregate query searches every Running Pod, merges by time and applies one
   };
   const executionProfiles = [];
   const sessionPool = {
-    async execute(executionProfile, script) {
+    async execute(executionProfile, _script, options) {
       executionProfiles.push(executionProfile.id);
-      const pod = script.includes("exec 'bss-meta-a'") ? 'a' : 'b';
+      const pod = options.entryCommand.includes("exec 'bss-meta-a'") ? 'a' : 'b';
       const time = pod === 'a' ? '2026-07-15 10:00:00' : '2026-07-15 11:00:00';
       return Buffer.from(`/srv/log/service.log\tINFO | SERVICE | request-${pod} | ${time} | message-${pod}\n`);
     },
@@ -132,8 +132,8 @@ test('aggregate query returns successful targets together with safe partial-fail
     },
   };
   const sessionPool = {
-    async execute(_executionProfile, script) {
-      if (script.includes("exec 'bss-meta-b'")) {
+    async execute(_executionProfile, _script, options) {
+      if (options.entryCommand.includes("exec 'bss-meta-b'")) {
         throw new RelayLogsError('remote_error', 'internal detail must not escape', 502);
       }
       return Buffer.from(

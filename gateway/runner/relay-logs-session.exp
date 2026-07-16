@@ -3,6 +3,7 @@
 package require base64
 log_user 0
 match_max -d 131072
+set send_slow {64 0.002}
 
 proc read_frame {} {
   if {[gets stdin line] < 0} { exit 15 }
@@ -68,30 +69,69 @@ if {$entryCommand ne ""} {
   }
 }
 
+# The final shell echoes pasted commands by default. A base64 query line can
+# expand into megabytes of wrapped terminal output and evict the real result
+# markers from Expect's match buffer. Query output remains enabled.
+send -- "stty -echo\r"
+expect {
+  -re $commandPrompt {}
+  eof { exit 11 }
+  timeout { exit 14 }
+}
+
 puts stdout "__RELAY_LOGS_SESSION_READY__"
 flush stdout
 
 while {1} {
   set nonce [decode_frame [read_frame]]
   set scriptFrame [read_frame]
+  set requestEntryCommand [decode_frame [read_frame]]
+  set requestEntryPrompt [decode_frame [read_frame]]
   if {![regexp {^[a-f0-9]{32}$} $nonce]} { exit 15 }
   if {[string length [::base64::decode $scriptFrame]] > 65536} { exit 15 }
+  if {$requestEntryCommand ne "" && $requestEntryPrompt eq ""} { exit 15 }
 
   set beginMarker "__RELAY_LOGS_${nonce}_BEGIN__"
   set endMarker "__RELAY_LOGS_${nonce}_END__"
   set okMarker "__RELAY_LOGS_${nonce}_STATUS__OK"
   set errorMarker "__RELAY_LOGS_${nonce}_STATUS__REMOTE_ERROR"
 
-  send -- "bash -c \"\$(printf '%s' '$scriptFrame' | base64 -d)\" relay-logs '$nonce'\r"
+  set requestCommandPrompt $commandPrompt
+  if {$requestEntryCommand ne ""} {
+    send -s -- "$requestEntryCommand\r"
+    expect {
+      -re $requestEntryPrompt { set requestCommandPrompt $requestEntryPrompt }
+      -re {(?i)(permission denied|connection refused|not found|no such file|login failed)} { exit 12 }
+      eof { exit 12 }
+      timeout { exit 14 }
+    }
+    send -- "stty -echo\r"
+    expect {
+      -re $requestCommandPrompt {}
+      eof { exit 12 }
+      timeout { exit 14 }
+    }
+  }
+
+  send -s -- "bash -c \"\$(printf '%s' '$scriptFrame' | base64 -d)\" relay-logs '$nonce'\r"
   expect {
     -exact $beginMarker {
       puts -nonewline stdout "__RELAY_LOGS_LOCAL_${nonce}_BEGIN__\n"
       flush stdout
-      log_file -a -noappend /dev/stdout
       expect {
-        -exact $endMarker { log_file }
-        eof { log_file; exit 11 }
-        timeout { log_file; exit 14 }
+        -exact $endMarker {
+          # Forward the terminating marker too; ResultParser consumes it to
+          # switch from the streamed body to the final status frame.
+          puts -nonewline stdout $expect_out(buffer)
+          flush stdout
+        }
+        full_buffer {
+          puts -nonewline stdout $expect_out(buffer)
+          flush stdout
+          exp_continue
+        }
+        eof { exit 11 }
+        timeout { exit 14 }
       }
       expect {
         -exact $okMarker { set resultCategory "OK" }
@@ -104,10 +144,20 @@ while {1} {
     timeout { exit 14 }
   }
   expect {
-    -re $commandPrompt {}
+    -re $requestCommandPrompt {}
     eof { exit 11 }
     timeout { exit 14 }
   }
+
+  if {$requestEntryCommand ne ""} {
+    send -- "exit\r"
+    expect {
+      -re $commandPrompt {}
+      eof { exit 11 }
+      timeout { exit 14 }
+    }
+  }
+
   puts stdout "\n__RELAY_LOGS_LOCAL_${nonce}_RESULT__${resultCategory}"
   flush stdout
 }

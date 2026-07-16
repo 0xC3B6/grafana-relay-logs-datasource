@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const { findProfile, findTarget, publicCatalog } = require('./catalog');
 const { aggregateQuery } = require('./aggregate');
-const { cnapInstanceProfile } = require('./cnap');
+const { buildCnapEntryCommand, cnapControlProfile } = require('./cnap');
 const { RelayLogsError } = require('./errors');
 const { parseLogOutput } = require('./log-parser');
 const { buildRemoteScript, normalizeQuery } = require('./query');
@@ -131,16 +131,22 @@ function createHandler({
         const query = normalizeQuery(body, profile);
         let instance;
         let executionProfile = profile;
+        let entryCommand = '';
+        let entryPrompt = '';
         if (profile.discovery) {
           if (!instanceDiscovery) {
             throw new RelayLogsError('discovery_unavailable', 'CNAP Pod discovery is unavailable', 500);
           }
           instance = await instanceDiscovery.resolve(profile, body.instance);
-          executionProfile = cnapInstanceProfile(profile, instance.id);
+          executionProfile = cnapControlProfile(profile);
+          entryCommand = buildCnapEntryCommand(profile.discovery, instance.id);
+          entryPrompt = profile.entryPrompt || profile.sshPrompt;
         }
         const output = await sessionPool.execute(executionProfile, buildRemoteScript(query, source), {
           timeoutMs: queryTimeoutMs,
           signal: cancellation.signal,
+          entryCommand,
+          entryPrompt,
         });
         const logs = parseLogOutput(output, {
           profileId: profile.id,

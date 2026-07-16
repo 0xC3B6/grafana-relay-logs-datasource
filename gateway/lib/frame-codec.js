@@ -37,8 +37,8 @@ function encodeStartup(profile) {
   return `${STARTUP_FIELDS.map((field) => encode(values[field])).join('\n')}\n`;
 }
 
-function encodeRequest(nonce, script) {
-  return `${encode(nonce)}\n${encode(script)}\n`;
+function encodeRequest(nonce, script, options = {}) {
+  return `${encode(nonce)}\n${encode(script)}\n${encode(options.entryCommand)}\n${encode(options.entryPrompt)}\n`;
 }
 
 module.exports = { STARTUP_FIELDS, encode, encodeRequest, encodeStartup };

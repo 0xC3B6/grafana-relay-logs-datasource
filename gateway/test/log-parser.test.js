@@ -2,7 +2,21 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseLogOutput } = require('../lib/log-parser');
+const zlib = require('node:zlib');
+const { COMPRESSED_PAYLOAD_MARKER, decodeLogPayload, parseLogOutput } = require('../lib/log-parser');
+
+function compressed(output) {
+  return `${COMPRESSED_PAYLOAD_MARKER}\n${zlib.gzipSync(output).toString('base64')}\n`;
+}
+
+test('decodes the compressed PTY-safe log payload', () => {
+  const output = Buffer.from('/srv/log/a.log\tINFO: 2026-07-15 12:00:00 hello\n');
+  assert.deepEqual(decodeLogPayload(compressed(output)), output);
+});
+
+test('rejects a corrupt compressed log payload', () => {
+  assert.throws(() => decodeLogPayload(`${COMPRESSED_PAYLOAD_MARKER}\nnot-gzip`), /could not be decoded/);
+});
 
 test('parses ADAS pipe logs into Grafana log fields', () => {
   const output =
@@ -46,7 +60,7 @@ test('ignores malformed and continuation lines without timestamps', () => {
 test('parses WAF Go logs with fractional timestamps and REQ_ID', () => {
   const output =
     '/home/work/log/service/service.log\tWARNING: 2026-07-15 17:03:35.171234 HTTP caller[/api] REQ_ID[waf-request] failed\n';
-  const [entry] = parseLogOutput(output, {
+  const [entry] = parseLogOutput(compressed(output), {
     profileId: 'waf-dev-meta',
     sourceId: 'service',
     project: 'waf',

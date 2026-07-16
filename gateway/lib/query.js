@@ -206,6 +206,10 @@ if [ "$selection_overflow" -eq 1 ]; then
 elif [ "\${#files[@]}" -eq 0 ]; then
   status=2
 else
+  # Raw application logs can contain terminal control bytes and can be several
+  # hundred KB even after LIMIT. Compress and ASCII-armour the payload before
+  # it crosses the CNAP/SSH/Relay PTY; the framing markers stay plain text.
+  printf '__RELAY_LOGS_PAYLOAD_GZIP_BASE64__\\n'
   stream_file() {
     local file="$1"
     local mode="$2"
@@ -254,7 +258,7 @@ else
       ' < <(stream_file "$file" "$mode") || exit $?
       index=$((index + 1))
     done
-  } | tail -n '${query.limit}' || status=$?
+  } | tail -n '${query.limit}' | gzip -c | base64 || status=$?
 fi
 
 unset search request_id
